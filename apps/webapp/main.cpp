@@ -5,6 +5,8 @@
 #include "app.hpp"
 #include "xaml.gen.h"
 
+extern "C" __attribute__((used)) int atexit(void (*)()) { return 0; }
+
 IMPORT HANDLE CreateFileW(const char16_t*, u32, u32, void*, u32, u32, HANDLE);
 IMPORT int DeviceIoControl(HANDLE, u32, const void*, u32, void*, u32, u32*, void*);
 IMPORT u32 GetModuleFileNameW(void*, char16_t*, u32);
