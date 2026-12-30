@@ -134,6 +134,7 @@ class QuickDockSheet(
         val winBtn = panel.getChildAt(panel.childCount - 1) as TextView
         refresh(winBtn)
         visibility = View.VISIBLE
+        bringToFront()
         requestApplyInsets()
         alpha = 0f
         animate().alpha(1f).setDuration(140).start()

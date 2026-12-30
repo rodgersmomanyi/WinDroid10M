@@ -397,7 +397,6 @@ class ChromiumDockOverlay(
 
     private fun showOverlay() {
         visibility = View.VISIBLE
-        bringToFront()
         syncChromePlacement()
         applyChromeTheme()
         updateSwitcherCount()
