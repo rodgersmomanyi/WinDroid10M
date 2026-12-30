@@ -747,7 +747,7 @@ object AppInstaller {
                 if (rel.isEmpty() || rel.contains("..")) continue
                 val low = rel.lowercase(Locale.US)
                 if (low in STRIP_ENTRIES) continue
-                if (skipManifest && (low == "appxmanifest.xml" || low.startsWith("appxmetadata/"))) continue
+                if (skipManifest && (low == "appxmanifest.xml" || low == "resources.pri" || low.startsWith("appxmetadata/"))) continue
                 val out = File(destDir, rel)
                 if (!out.canonicalPath.startsWith("$destCanonical/")) continue
                 if (e.isDirectory) {
