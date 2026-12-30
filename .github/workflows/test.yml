@@ -1,5 +1,6 @@
-# The tests that need neither Windows files nor a device: the crates' unit tests, the scripts' syntax, and that no file of
-# Microsoft's and no key was committed. The kernel's own tests (kernel/tests) need a drive and an Android device.
+# Unit tests that need neither Windows files nor a device:
+# - Rust crates
+# - Python syntax, webapp overlay generator test, PR review test, and check_tree.py
 name: Tests
 
 on:
@@ -20,8 +21,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/cache@v6
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
         with:
           path: ~/.cargo/registry
           key: crates-${{ hashFiles('crates/*/Cargo.lock') }}
@@ -36,12 +37,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
       - name: Scripts parse
         run: |
           git ls-files '*.sh' | xargs -n1 bash -n
           git ls-files '*.py' | xargs python3 -m py_compile
+      - name: WebApp overlay generator tests
+        run: python3 -m unittest apps/webapp/test_generate_overlay.py -v
       - name: The script of the pull request review
         run: python3 .github/review/test_review.py
       - name: Nothing that must not be here
-        run: scripts/check_tree.py
+        run: python3 scripts/check_tree.py

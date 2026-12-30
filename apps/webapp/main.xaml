@@ -1,0 +1,14 @@
+<Grid Background="#101010">
+    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Margin="28" MaxWidth="420">
+        <Border Width="64" Height="64" Background="{ThemeResource SystemControlHighlightAccentBrush}" CornerRadius="8" HorizontalAlignment="Center" Margin="0,0,0,18">
+            <TextBlock Text="&#xE774;" FontFamily="Segoe MDL2 Assets" FontSize="30" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
+        </Border>
+        <TextBlock x:Name="title" Text="WinDroid10M WebApp" FontSize="26" FontWeight="SemiBold" Foreground="White" TextAlignment="Center" TextWrapping="Wrap" Margin="0,0,0,8" />
+        <TextBlock x:Name="subtitle" Text="Running in WinDroid10M Chromium Engine" FontSize="14" Foreground="#B8B8B8" TextAlignment="Center" TextWrapping="Wrap" Margin="0,0,0,14" />
+        <TextBlock x:Name="status" Text="Launching Chromium…" FontSize="13" Foreground="#888888" TextAlignment="Center" TextWrapping="Wrap" Margin="0,0,0,24" />
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+            <Button x:Name="open_btn" Content="[[Open / Resume|打开 / 继续]]" Background="{ThemeResource SystemControlHighlightAccentBrush}" Foreground="White" Padding="20,10" Margin="0,0,12,0" />
+            <Button x:Name="close_btn" Content="[[Close|关闭]]" Background="#2A2A2A" Foreground="White" Padding="20,10" />
+        </StackPanel>
+    </StackPanel>
+</Grid>

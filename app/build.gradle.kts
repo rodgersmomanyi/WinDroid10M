@@ -9,15 +9,14 @@ plugins {
 val top: File = rootDir.parentFile
 providers.gradleProperty("w10m.build").orNull?.let { layout.buildDirectory = top.resolve(it) }
 
-val appVersion = providers.gradleProperty("w10m.versionName").getOrElse("0.7.10-beta1")
+val appVersion = providers.gradleProperty("w10m.versionName").getOrElse("0.8.0-10m")
 // A release has a higher one than its betas, or the app would not offer it to those who have a beta.
-val appVersionCode = providers.gradleProperty("w10m.versionCode").map(String::toInt).getOrElse(21)
+val appVersionCode = providers.gradleProperty("w10m.versionCode").map(String::toInt).getOrElse(1)
 // GitHub Release hosting the matching windows.w10p image and app self-updates for this APK.
-// Bump w10m.imageTag (or the default below) when a release ships a new windows.w10p;
-// keep it pinned to the previous tag for APK/kernel/overlay-only updates so users do not re-download unchanged images.
+// WindySha/WinDroid hosts windows.w10p on v0.7.7.
 val imageRepo = providers.gradleProperty("w10m.imageRepo").getOrElse("WindySha/WinDroid")
-val updateRepo = providers.gradleProperty("w10m.updateRepo").getOrElse(imageRepo)
-val imageTag = providers.gradleProperty("w10m.imageTag").getOrElse("v${appVersion.substringBefore('-')}")
+val updateRepo = providers.gradleProperty("w10m.updateRepo").getOrElse("rodgersmomanyi/WinDroid10M")
+val imageTag = providers.gradleProperty("w10m.imageTag").getOrElse("v0.7.7")
 val imageAsset = providers.gradleProperty("w10m.imageAsset").getOrElse("windows.w10p")
 
 val compileSdkVer = providers.gradleProperty("w10m.compileSdk").map(String::toInt).getOrElse(36)
@@ -32,7 +31,7 @@ android {
     ndkVersion = ndkVer // the compiler and linker of the crates, and to strip the executables
 
     defaultConfig {
-        applicationId = "run.w10m.app"
+        applicationId = "tech.rtmhd.windroid10m"
         minSdk = 31
         // Not 28, which would allow execve() and execmod for files of the app: see docs/research/05-app-packaging.md.
         targetSdk = minOf(36, compileSdkVer)

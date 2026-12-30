@@ -62,6 +62,10 @@ class Session private constructor(private val context: Context) : Link.Listener 
     private var sound: Sound? = null
     /** On Sound's thread. */
     @Volatile var onSoundHint: (Sound.Hint) -> Unit = {}
+    /** WinDroid10M bridge callbacks invoked on main thread. */
+    @Volatile var onOpenWebApp: ((appId: String, url: String) -> Unit)? = null
+    @Volatile var onOpenStore: ((query: String) -> Unit)? = null
+    @Volatile var onShareFile: ((hostPath: String) -> Unit)? = null
     @Volatile private var visible = false
     val camera = Camera(context)
     val wifi = Wifi(context)
@@ -530,6 +534,69 @@ class Session private constructor(private val context: Context) : Link.Listener 
     }
 
     override fun onGone() = camera.gone()
+
+    fun pushClipboardToWindows(text: String) {
+        val l = link ?: return
+        if (text.isEmpty()) return
+        val limited = if (text.length > 4000) text.substring(0, 4000) else text
+        val escaped = limited.replace("\\", "\\\\").replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\\n")
+        l.bridge("CLIP $escaped")
+    }
+
+    override fun onOpenUrl(url: String) {
+        main.post {
+            val handler = onOpenWebApp
+            if (handler != null) handler("chromium", url)
+            else runCatching {
+                context.startActivity(
+                    Intent(context, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        .putExtra(MainActivity.EXTRA_OPEN_WEBAPP, "chromium")
+                        .putExtra(MainActivity.EXTRA_OPEN_URL, url),
+                )
+            }
+        }
+    }
+
+    override fun onOpenWebApp(appId: String, url: String) {
+        main.post {
+            val handler = onOpenWebApp
+            if (handler != null) handler(appId, url)
+            else runCatching {
+                context.startActivity(
+                    Intent(context, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        .putExtra(MainActivity.EXTRA_OPEN_WEBAPP, appId)
+                        .putExtra(MainActivity.EXTRA_OPEN_URL, url),
+                )
+            }
+        }
+    }
+
+    override fun onOpenStore(query: String) {
+        main.post {
+            val handler = onOpenStore
+            if (handler != null) handler(query)
+            else runCatching {
+                context.startActivity(
+                    Intent(context, tech.rtmhd.windroid10m.store.StoreHubActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        .putExtra(tech.rtmhd.windroid10m.store.StoreHubActivity.EXTRA_QUERY, query),
+                )
+            }
+        }
+    }
+
+    override fun onShareFile(hostPath: String) {
+        main.post { onShareFile?.invoke(hostPath) }
+    }
+
+    override fun onWindowsClipboard(text: String) {
+        if (text.isBlank()) return
+        main.post {
+            tech.rtmhd.windroid10m.tools.ClipboardSync.onFromWindows(context, text)
+        }
+    }
 
     override fun onEnded(restart: Boolean) {
         val mine = round

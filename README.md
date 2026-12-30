@@ -2,12 +2,23 @@
   <img src="assets/icon.svg" alt="The WinDroid icon: four white tiles on blue" width="96" height="96">
 </p>
 
-<h1 align="center">WinDroid</h1>
+<h1 align="center">WinDroid10M</h1>
 
 <p align="center">
-  Run unmodified Windows 10 Mobile natively on Android, inside an ordinary app.<br>
-  No root. No virtual machine. ARM64 code runs natively.
+  Enhanced Windows 10 Mobile (ARM64) on Android — with Chromium WebApps, native Start-screen tiles for YouTube, TikTok, Instagram, WhatsApp &amp; more, App Store+, and two-way clipboard sync.<br>
+  No root. No virtual machine. ARM64 code runs natively. GPLv3 fork of <a href="https://github.com/WindySha/WinDroid">WindySha/WinDroid</a>.
 </p>
+
+## What WinDroid10M Adds
+
+- **Chromium Dock & Multi-App Engine** (`tech.rtmhd.windroid10m.web`): Uses your phone's latest system Chromium WebView (e.g., Chromium 159 on Pixel 7 Pro) with up to 6 live concurrent tabs/WebApps, built-in Ad/Tracker blocker, deep-link trap neutralizer (`intent://`, `tiktok://`, `instagram://`, `vnd.youtube://`), fullscreen landscape HTML5 video, WebRTC camera/mic, file uploads, and downloads straight into `C:\Data\Users\Public\Downloads`.
+- **12 Native W10M Start-Screen UWP Tiles** (`apps/webapp/`): Lightweight ARM64 UWP bridge (`webapp.exe`) registered automatically into Windows 10 Mobile's Start screen and App List for **Chromium**, **YouTube**, **TikTok**, **Instagram**, **WhatsApp**, **X**, **Spotify**, **Telegram**, **Reddit**, **Facebook**, **Maps+**, and **App Store+**. Clicking any `http://` or `https://` link inside Windows 10 Mobile routes straight into Chromium.
+- **Pin Any Website to W10M Start**: `WebAppTilePinner` generates a loose UWP package from `webapp_template.exe` and installs it via Developer Mode.
+- **App Store+ & Quick Dock**: Searchable 20+ WebApp catalog, Custom PWA creator, `.appx`/`.appxbundle`/`.xap`/`.msix` sideload hub, and a floating Metro Quick Dock accessible before and during Windows 10 Mobile sessions.
+- **Two-Way Clipboard Sync**: `\\.\PNTANDROID` `clip` verb + `bridge CLIP` host channel.
+- **Coexists with upstream WinDroid**: Uses `applicationId = tech.rtmhd.windroid10m` and downloads `windows.w10p` from `WindySha/WinDroid` release `v0.7.7`.
+
+---
 
 <p align="center">
   <b>English</b> ·

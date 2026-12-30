@@ -19,8 +19,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- Asked for when a Windows program first wants the camera. -->
+    <!-- Asked for when a Windows program or WebRTC page wants the camera / mic. -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- In-app self-update opens the downloaded APK in Android's package installer. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
@@ -63,6 +66,13 @@
             android:screenOrientation="portrait"
             android:theme="@style/Settings"
             android:taskAffinity="${applicationId}.files" />
+        <activity
+            android:name="tech.rtmhd.windroid10m.store.StoreHubActivity"
+            android:exported="false"
+            android:label="@string/store_hub_title"
+            android:screenOrientation="portrait"
+            android:theme="@style/Settings"
+            android:taskAffinity="${applicationId}.store" />
         <activity
             android:name=".InstallActivity"
             android:exported="true"

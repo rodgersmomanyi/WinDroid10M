@@ -752,6 +752,19 @@ void take_line(const std::string& line, Client* from = nullptr) {
         run_program(line);
         return;
     }
+    if (line.rfind("bridge ", 0) == 0) {
+        const std::string payload = line.substr(7);
+        if (payload.rfind("CLIP ", 0) == 0) {
+            const std::string clip_line = "p " + payload.substr(5);
+            if (!ready()) {
+                std::lock_guard lk(g_held_mu);
+                g_held_clip = clip_line;
+            } else {
+                input_line(clip_line);
+            }
+        }
+        return;
+    }
     if (phone_line(line) || camera_line(line)) return;
     if (line[0] == 'z' || line[0] == 'v') {
         if (!from) {  // for tests

@@ -44,6 +44,21 @@ class Link(private val name: String, private var width: Int, private var height:
 
         /** Windows was shut down, or is to start again. */
         fun onEnded(restart: Boolean)
+
+        /** Bridge request from Windows guest to open a URL in Chromium. */
+        fun onOpenUrl(url: String) {}
+
+        /** Bridge request from a W10M Start tile WebApp bridge (webapp.exe). */
+        fun onOpenWebApp(appId: String, url: String) {}
+
+        /** Bridge request to open App Store+. */
+        fun onOpenStore(query: String) {}
+
+        /** Bridge request to open or share a file from Windows. */
+        fun onShareFile(hostPath: String) {}
+
+        /** Clipboard text sent from Windows 10 Mobile to Android. */
+        fun onWindowsClipboard(text: String) {}
     }
 
     // One thread writes, so that input arrives in order and nothing waits on the main thread.
@@ -85,6 +100,9 @@ class Link(private val name: String, private var width: Int, private var height:
     }
 
     fun key(code: Int, down: Boolean) = send("k $code ${if (down) 1 else 0}")
+
+    /** WinDroid10M bidirectional bridge command (e.g. CLIP <escaped>). */
+    fun bridge(command: String) = send("bridge $command")
 
     /** Starts a program, as `program<TAB>argument...`. */
     fun start(program: String) = send("r\t$program")
@@ -182,6 +200,23 @@ class Link(private val name: String, private var width: Int, private var height:
         }
     }
 
+    private fun unescapeBridge(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val c = raw[i]
+            if (c == '\\' && i + 1 < raw.length) {
+                when (raw[i + 1]) {
+                    'n' -> { sb.append('\n'); i += 2; continue }
+                    '\\' -> { sb.append('\\'); i += 2; continue }
+                }
+            }
+            sb.append(c)
+            i++
+        }
+        return sb.toString()
+    }
+
     private fun take(line: String) {
         when {
             line.startsWith("d ") -> frame?.let { f ->
@@ -191,7 +226,26 @@ class Link(private val name: String, private var width: Int, private var height:
             line.startsWith("x ") -> listener.onEnded(line != "x 0")
             line.startsWith("W ") -> listener.onWifi(line)
             line.startsWith("t ") -> line.split(" ").let { listener.onColors(it[1] == "1", it[2].toInt() or (0xFF shl 24)) }
-            // The rest is for desktop programs: the caret, the clipboard, a list of windows, sound recording.
+            line.startsWith("s open ") -> {
+                val arg = line.removePrefix("s open ").trim()
+                if (arg.startsWith("http://") || arg.startsWith("https://")) listener.onOpenUrl(arg)
+                else if (arg.isNotEmpty()) listener.onShareFile(arg)
+            }
+            line.startsWith("s share ") -> {
+                val arg = line.removePrefix("s share ").trim()
+                if (arg.isNotEmpty()) listener.onShareFile(arg)
+            }
+            line.startsWith("s webapp ") -> {
+                val rest = line.removePrefix("s webapp ").trim()
+                val sp = rest.indexOf(' ')
+                if (sp > 0) listener.onOpenWebApp(rest.substring(0, sp), rest.substring(sp + 1).trim())
+                else if (rest.isNotEmpty()) listener.onOpenWebApp(rest, "")
+            }
+            line == "s store" -> listener.onOpenStore("")
+            line.startsWith("s store ") -> listener.onOpenStore(line.removePrefix("s store ").trim())
+            line.startsWith("s clip ") -> listener.onWindowsClipboard(unescapeBridge(line.removePrefix("s clip ")))
+            line.startsWith("p ") -> listener.onWindowsClipboard(unescapeBridge(line.removePrefix("p ")))
+            // The rest is for desktop programs: the caret, a list of windows, sound recording.
         }
     }
 }

@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name" translatable="false">WinDroid</string>
+    <string name="app_name" translatable="false">WinDroid10M</string>
     <string name="ask_install">Install Windows</string>
     <string name="ask_install_text">Download the system image %1$s, or import a windows.w10p file that you have already.</string>
     <string name="ask_repair">Windows has to be repaired</string>
@@ -121,7 +121,7 @@
 
     <!-- Settings & Menu -->
     <string name="menu">Menu</string>
-    <string name="settings_version">WinDroid %1$s</string>
+    <string name="settings_version">WinDroid10M %1$s</string>
     <string name="settings_title">Settings</string>
     <string name="settings_line">%1$s: %2$s</string>
     <string name="settings_system">System</string>
@@ -321,4 +321,14 @@
     <string name="installer_unknown_package">Unsupported file type. Choose an .appx, .appxbundle, .msix, .msixbundle, .xap, .cer, or .zip file.</string>
     <string name="installer_dep_badge">Dependency</string>
     <string name="installer_cert_badge">Certificate</string>
+
+    <!-- WinDroid10M shortcuts & UI labels -->
+    <string name="shortcut_chromium_short">Chromium</string>
+    <string name="shortcut_chromium_long">Chromium Browser</string>
+    <string name="shortcut_store_short">App Store+</string>
+    <string name="shortcut_store_long">WinDroid10M App Store+</string>
+    <string name="shortcut_settings_short">Settings</string>
+    <string name="shortcut_settings_long">WinDroid10M Settings</string>
+    <string name="store_hub_title">App Store+</string>
+    <string name="quick_dock_label">Apps &amp; WebApps</string>
 </resources>

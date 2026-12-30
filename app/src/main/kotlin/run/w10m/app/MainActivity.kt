@@ -25,11 +25,18 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.webkit.GeolocationPermissions
+import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
+import tech.rtmhd.windroid10m.store.StoreHubActivity
+import tech.rtmhd.windroid10m.tools.ClipboardSync
+import tech.rtmhd.windroid10m.ui.QuickDockSheet
+import tech.rtmhd.windroid10m.web.ChromiumDockOverlay
 
 /** The screen of Windows; before it is there, how far it is; and the Menu button over both. */
 class MainActivity : Activity() {
@@ -37,6 +44,9 @@ class MainActivity : Activity() {
     private lateinit var updater: AppUpdater
     private lateinit var screen: Screen
     private lateinit var root: FrameLayout
+    private lateinit var chromeLayer: FrameLayout
+    private lateinit var chromiumDock: ChromiumDockOverlay
+    private lateinit var quickDock: QuickDockSheet
     private lateinit var panel: Panel
 
     /** The same in black: Windows starts in black whatever its colours are, and nothing is to flash before that. */
@@ -44,10 +54,16 @@ class MainActivity : Activity() {
     private lateinit var dark: Look
     private lateinit var guide: Guide
     private lateinit var menu: ImageView
+    private lateinit var dockBtn: TextView
     private lateinit var fpsBadge: TextView
     private lateinit var look: Look
     @Volatile private var hudFrames = 0
     @Volatile private var hudSinceNs = 0L
+
+    private var webFileCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingMediaPermission: PermissionRequest? = null
+    private var pendingGeoOrigin: String? = null
+    private var pendingGeoCallback: GeolocationPermissions.Callback? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,9 +72,94 @@ class MainActivity : Activity() {
         updater.onAppStart()
 
         screen = Screen(this)
+        chromeLayer = FrameLayout(this)
+        chromiumDock = ChromiumDockOverlay(
+            activity = this,
+            onRequestFileChooser = { cb ->
+                webFileCallback?.onReceiveValue(null)
+                webFileCallback = cb
+                try {
+                    val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("*/*")
+                        .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    startActivityForResult(i, WEB_FILE_CHOOSER)
+                } catch (_: Exception) {
+                    webFileCallback?.onReceiveValue(null)
+                    webFileCallback = null
+                }
+            },
+            onRequestMediaPermissions = { req ->
+                val perms = mutableListOf<String>()
+                for (r in req.resources) {
+                    if (r == PermissionRequest.RESOURCE_VIDEO_CAPTURE && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                        perms += Manifest.permission.CAMERA
+                    }
+                    if (r == PermissionRequest.RESOURCE_AUDIO_CAPTURE && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                        perms += Manifest.permission.RECORD_AUDIO
+                    }
+                }
+                if (perms.isEmpty()) req.grant(req.resources)
+                else {
+                    pendingMediaPermission = req
+                    requestPermissions(perms.toTypedArray(), WEB_MEDIA)
+                }
+            },
+            onRequestGeolocation = { origin, cb ->
+                if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+                    cb.invoke(origin, true, false)
+                } else {
+                    pendingGeoOrigin = origin
+                    pendingGeoCallback = cb
+                    requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), WEB_GEO)
+                }
+            },
+            onOpenStore = {
+                startActivity(Intent(this@MainActivity, StoreHubActivity::class.java))
+            },
+            onMinimizedToWindows = {
+                window.insetsController?.apply {
+                    if (session.state == Session.State.Running) hide(WindowInsets.Type.systemBars())
+                    else show(WindowInsets.Type.systemBars())
+                }
+                placeMenu()
+            },
+        )
+        quickDock = QuickDockSheet(
+            context = this,
+            onLaunchApp = { spec -> chromiumDock.openWebApp(spec.id, spec.url) },
+            onOpenStore = { startActivity(Intent(this@MainActivity, StoreHubActivity::class.java)) },
+            onSyncClipboard = {
+                val ok = ClipboardSync.pushAndroidToWindows(this@MainActivity, session, force = true)
+                Toast.makeText(
+                    this@MainActivity,
+                    if (ok) "Clipboard pushed to Windows 10 Mobile" else "Nothing to sync (or Windows not running)",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            },
+            onTogglePortal = {
+                val portal = WebPortal.get(this@MainActivity)
+                if (portal.running) {
+                    portal.stop()
+                    Toast.makeText(this@MainActivity, "Web Portal stopped", Toast.LENGTH_SHORT).show()
+                } else if (portal.start()) {
+                    Toast.makeText(this@MainActivity, "Portal: ${portal.primaryUrl()}", Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(this@MainActivity, R.string.portal_start_failed, Toast.LENGTH_SHORT).show()
+                }
+            },
+            onOpenInstaller = { startActivity(Intent(this@MainActivity, InstallActivity::class.java)) },
+            onOpenSettings = { settings(null) },
+            onBackToWindows = {
+                if (chromiumDock.isShowing) chromiumDock.minimizeToWindows()
+            },
+        )
         root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             addView(screen, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
+            addView(chromeLayer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(chromiumDock, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(quickDock, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             setOnApplyWindowInsetsListener { _, insets ->
                 bars = insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
                 placeMenu()
@@ -84,6 +185,14 @@ class MainActivity : Activity() {
         session.frame?.let { screen.show(it) }
         session.onState = ::show
         session.onNewColors = { show(session.state) }
+        session.onOpenWebApp = { appId, url ->
+            runOnUiThread { chromiumDock.openWebApp(appId, url) }
+        }
+        session.onOpenStore = { query ->
+            runOnUiThread {
+                startActivity(Intent(this@MainActivity, StoreHubActivity::class.java).putExtra(StoreHubActivity.EXTRA_QUERY, query))
+            }
+        }
         volumeControlStream = android.media.AudioManager.STREAM_MUSIC
         session.onSoundHint = { h ->
             val text = when (h) {
@@ -98,6 +207,7 @@ class MainActivity : Activity() {
         applyDisplayRefreshRate()
         updateFpsHud()
         show(session.state)
+        handleLaunchExtras(intent)
 
         // For apps that target 36 Android 16 calls nothing else.
         if (Build.VERSION.SDK_INT >= 33) onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, ::back)
@@ -106,15 +216,44 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLaunchExtras(intent)
+    }
+
+    private fun handleLaunchExtras(intent: Intent?) {
+        if (intent == null) return
+        if (intent.getBooleanExtra(EXTRA_OPEN_DOCK, false)) {
+            quickDock.show()
+            intent.removeExtra(EXTRA_OPEN_DOCK)
+            return
+        }
+        val appId = intent.getStringExtra(EXTRA_OPEN_WEBAPP)
+        if (!appId.isNullOrBlank()) {
+            val url = intent.getStringExtra(EXTRA_OPEN_URL).orEmpty()
+            chromiumDock.openWebApp(appId, url)
+            intent.removeExtra(EXTRA_OPEN_WEBAPP)
+            intent.removeExtra(EXTRA_OPEN_URL)
+        }
+    }
+
     /** The app's own pages, in Windows' colours. */
     private fun pages() {
         look = Look(this)
-        root.removeViews(1, root.childCount - 1)
+        chromeLayer.removeAllViews()
         dark = Look(this, look.colors.copy(light = false))
         panel = Panel(this, look, session, ::pick) { settings(SettingsActivity.LOGS) }
         black = Panel(this, dark, session, ::pick) { settings(SettingsActivity.LOGS) }
         guide = Guide(this, look, session.windows.limit, start = { session.start() }, despite = { session.startDespite() })
         menu = look.iconButton(R.drawable.ic_settings, R.string.menu) { settings(null) }
+        dockBtn = TextView(this).apply {
+            text = "⊞"
+            gravity = Gravity.CENTER
+            textSize = 20f
+            setTextColor(Color.WHITE)
+            setOnClickListener { quickDock.show() }
+        }
         fpsBadge = TextView(this).apply {
             typeface = Typeface.MONOSPACE
             textSize = 11f
@@ -125,10 +264,13 @@ class MainActivity : Activity() {
             setPadding(px, py, px, py)
             visibility = View.GONE
         }
-        for (p in listOf(panel, black)) root.addView(p.apply { visibility = View.GONE }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        root.addView(guide, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        root.addView(fpsBadge, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.START))
-        root.addView(menu, FrameLayout.LayoutParams(look.epx(48), look.epx(48), Gravity.TOP or Gravity.END))
+        for (p in listOf(panel, black)) chromeLayer.addView(p.apply { visibility = View.GONE }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        chromeLayer.addView(guide, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        chromeLayer.addView(fpsBadge, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.START))
+        chromeLayer.addView(dockBtn, FrameLayout.LayoutParams(look.epx(48), look.epx(48), Gravity.TOP or Gravity.END).apply {
+            marginEnd = look.epx(50)
+        })
+        chromeLayer.addView(menu, FrameLayout.LayoutParams(look.epx(48), look.epx(48), Gravity.TOP or Gravity.END))
         root.requestApplyInsets()
         Look.bars(this)
         updateFpsHud()
@@ -149,11 +291,16 @@ class MainActivity : Activity() {
         // Below the camera, if that is in the corner's height and there is room.
         val menuY = (if (!windows) bars else if (beside) maxOf((free - look.epx(48)) / 2, minOf(bars, free - look.epx(48))) else 0).toFloat()
         menu.translationY = menuY
+        dockBtn.translationY = menuY
         fpsBadge.translationY = menuY
         // It is white on black there, whatever Windows' colours are: what is beside Windows' screen is black.
-        menu.imageTintList = ColorStateList.valueOf(if (!windows) on.fore else if (beside) 0xBFFFFFFF.toInt() else Color.WHITE)
+        val fgTint = if (!windows) on.fore else if (beside) 0xBFFFFFFF.toInt() else Color.WHITE
+        menu.imageTintList = ColorStateList.valueOf(fgTint)
         menu.background = look.pressed(ColorDrawable(if (windows && !beside) 0x66000000 else 0), if (windows) 0x33FFFFFF else on.part(0.2f))
         menu.alpha = if (windows && !beside) 0.5f else 1f
+        dockBtn.setTextColor(fgTint)
+        dockBtn.background = look.pressed(ColorDrawable(if (windows && !beside) 0x66000000 else 0), if (windows) 0x33FFFFFF else on.part(0.2f))
+        dockBtn.alpha = if (windows && !beside) 0.65f else 1f
     }
 
     private var resumed = false
@@ -172,6 +319,9 @@ class MainActivity : Activity() {
         guide.look()
         askForCamera()
         askForNames()
+        if (session.state == Session.State.Running) {
+            ClipboardSync.pushAndroidToWindows(this, session)
+        }
         updater.onActivityResumed(this)
     }
 
@@ -282,6 +432,32 @@ class MainActivity : Activity() {
                 named(yes)
                 if (!yes && unasked(Manifest.permission.ACCESS_FINE_LOCATION)) onlySettingsHelp(R.string.wifi_blocked, R.string.wifi_blocked_how)
             }
+            WEB_MEDIA -> {
+                val req = pendingMediaPermission
+                pendingMediaPermission = null
+                if (req != null) {
+                    val granted = mutableListOf<String>()
+                    for (r in req.resources) {
+                        val ok = when (r) {
+                            PermissionRequest.RESOURCE_VIDEO_CAPTURE -> checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                            PermissionRequest.RESOURCE_AUDIO_CAPTURE -> checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                            else -> true
+                        }
+                        if (ok) granted += r
+                    }
+                    if (granted.isNotEmpty()) req.grant(granted.toTypedArray()) else req.deny()
+                }
+            }
+            WEB_GEO -> {
+                val origin = pendingGeoOrigin
+                val cb = pendingGeoCallback
+                pendingGeoOrigin = null
+                pendingGeoCallback = null
+                if (origin != null && cb != null) {
+                    val ok = results.getOrNull(permissions.indexOf(Manifest.permission.ACCESS_FINE_LOCATION)) == PackageManager.PERMISSION_GRANTED
+                    cb.invoke(origin, ok, false)
+                }
+            }
             else -> {
                 askForCamera()
                 askForNames()
@@ -310,6 +486,23 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
+        if (code == WEB_FILE_CHOOSER) {
+            val cb = webFileCallback
+            webFileCallback = null
+            if (cb != null) {
+                val uris = mutableListOf<Uri>()
+                if (result == RESULT_OK && data != null) {
+                    val clip = data.clipData
+                    if (clip != null) {
+                        for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { uris += it }
+                    } else {
+                        data.data?.let { uris += it }
+                    }
+                }
+                cb.onReceiveValue(if (uris.isEmpty()) null else uris.toTypedArray())
+            }
+            return
+        }
         val pack = (if (code == PACK) data?.data else null) ?: return
         session.check(pack, wrong = { why ->
             if (!isFinishing && !isDestroyed) Ask(this, getString(R.string.pick), why, no = null).show()
@@ -325,10 +518,13 @@ class MainActivity : Activity() {
             session.onState = {}
             session.onNewColors = {}
             session.onSoundHint = {}
+            session.onOpenWebApp = null
+            session.onOpenStore = null
             session.camera.onAsk = {}
             session.wifi.onAsk = {}
             session.onNewFrame = { _, _ -> }
         }
+        chromiumDock.release()
         screen.release()
     }
 
@@ -412,8 +608,16 @@ class MainActivity : Activity() {
         return true
     }
 
-    /** Android's Back is Windows' Back button too. */
+    /** Android's Back goes to QuickDock / Chromium first, then Windows' Back button. */
     private fun back() {
+        if (::quickDock.isInitialized && quickDock.isShowing) {
+            quickDock.hide()
+            return
+        }
+        if (::chromiumDock.isInitialized && chromiumDock.isShowing) {
+            chromiumDock.handleBack()
+            return
+        }
         val link = session.link
         if (link != null && session.state == Session.State.Running) {
             link.key(0xA6, true) // VK_BROWSER_BACK
@@ -426,14 +630,22 @@ class MainActivity : Activity() {
     @Deprecated("Only called before Android 13")
     override fun onBackPressed() = back()
 
-    private companion object {
+    companion object {
+        const val EXTRA_OPEN_WEBAPP = "windroid10m_open_webapp"
+        const val EXTRA_OPEN_URL = "windroid10m_open_url"
+        const val EXTRA_OPEN_DOCK = "windroid10m_open_dock"
+
         /** The number of the question for the camera; 1 is the one for notifications. */
-        const val CAMERA = 2
+        private const val CAMERA = 2
 
         /** The one for the names of Wi-Fi networks. */
-        const val NAMES = 3
+        private const val NAMES = 3
 
         /** The one for a file. */
-        const val PACK = 4
+        private const val PACK = 4
+
+        private const val WEB_FILE_CHOOSER = 5
+        private const val WEB_MEDIA = 6
+        private const val WEB_GEO = 7
     }
 }

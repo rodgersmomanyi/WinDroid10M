@@ -1,6 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Launcher long-press menu on the app icon: opens SettingsActivity (patterned after tiann/iDroid). -->
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="chromium"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_settings"
+        android:shortcutShortLabel="@string/shortcut_chromium_short"
+        android:shortcutLongLabel="@string/shortcut_chromium_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="tech.rtmhd.windroid10m"
+            android:targetClass="run.w10m.app.MainActivity">
+            <extra android:name="windroid10m_open_webapp" android:value="chromium" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="store"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_settings"
+        android:shortcutShortLabel="@string/shortcut_store_short"
+        android:shortcutLongLabel="@string/shortcut_store_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="tech.rtmhd.windroid10m"
+            android:targetClass="tech.rtmhd.windroid10m.store.StoreHubActivity" />
+    </shortcut>
     <shortcut
         android:shortcutId="files"
         android:enabled="true"
@@ -9,29 +32,18 @@
         android:shortcutLongLabel="@string/files_title">
         <intent
             android:action="android.intent.action.VIEW"
-            android:targetPackage="run.w10m.app"
+            android:targetPackage="tech.rtmhd.windroid10m"
             android:targetClass="run.w10m.app.FilesActivity" />
-    </shortcut>
-    <shortcut
-        android:shortcutId="install"
-        android:enabled="true"
-        android:icon="@drawable/ic_shortcut_settings"
-        android:shortcutShortLabel="@string/installer_title"
-        android:shortcutLongLabel="@string/installer_title">
-        <intent
-            android:action="android.intent.action.VIEW"
-            android:targetPackage="run.w10m.app"
-            android:targetClass="run.w10m.app.InstallActivity" />
     </shortcut>
     <shortcut
         android:shortcutId="settings"
         android:enabled="true"
         android:icon="@drawable/ic_shortcut_settings"
-        android:shortcutShortLabel="@string/settings_title"
-        android:shortcutLongLabel="@string/settings_title">
+        android:shortcutShortLabel="@string/shortcut_settings_short"
+        android:shortcutLongLabel="@string/shortcut_settings_long">
         <intent
             android:action="android.intent.action.VIEW"
-            android:targetPackage="run.w10m.app"
+            android:targetPackage="tech.rtmhd.windroid10m"
             android:targetClass="run.w10m.app.SettingsActivity" />
     </shortcut>
 </shortcuts>

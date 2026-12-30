@@ -3,6 +3,7 @@
 #include <sys/stat.h>
 
 #include <algorithm>
+#include <cctype>
 #include <string>
 
 #include "../fs.hpp"
@@ -11,12 +12,69 @@
 
 namespace pn {
 
+namespace {
+
+bool valid_app_id(const std::string& id) {
+    if (id.empty() || id.size() > 48) return false;
+    return std::all_of(id.begin(), id.end(), [](unsigned char c) {
+        return std::isalnum(c) || c == '_' || c == '-';
+    });
+}
+
+bool has_ctrl_nl(const std::string& s) {
+    return std::any_of(s.begin(), s.end(), [](char c) { return c == '\n' || c == '\r'; });
+}
+
+bool valid_web_url(const std::string& u) {
+    return u.empty() || u.compare(0, 7, "http://") == 0 || u.compare(0, 8, "https://") == 0 || u == "about:blank";
+}
+
+}  // namespace
+
 NTSTATUS android_ioctl(u32 code, u64 in, u32 in_len) {
     if (code != 0x222000) return st::INVALID_DEVICE_REQUEST;
     const std::u16string text(gp<char16_t>(in), in_len / 2);
     const size_t tab = text.find(u'\t');
     if (tab == std::u16string::npos) return st::INVALID_PARAMETER;
     const std::u16string verb = text.substr(0, tab);
+
+    if (verb == u"webapp") {
+        // Format: webapp\t<appId>\t<url>
+        const std::u16string rest = text.substr(tab + 1);
+        const size_t tab2 = rest.find(u'\t');
+        const std::string app_id = narrow(tab2 == std::u16string::npos ? rest : rest.substr(0, tab2));
+        const std::string url = tab2 == std::u16string::npos ? std::string() : narrow(rest.substr(tab2 + 1));
+        if (!valid_app_id(app_id) || has_ctrl_nl(url) || !valid_web_url(url)) return st::INVALID_PARAMETER;
+        return win32k::tell_display(url.empty() ? ("webapp " + app_id) : ("webapp " + app_id + " " + url))
+            ? st::SUCCESS
+            : 0xC00000A3 /* STATUS_DEVICE_NOT_READY */;
+    }
+
+    if (verb == u"store") {
+        // Format: store\t<query>
+        std::string query = narrow(text.substr(tab + 1));
+        if (has_ctrl_nl(query) || query.size() > 256) return st::INVALID_PARAMETER;
+        return win32k::tell_display(query.empty() ? "store" : ("store " + query))
+            ? st::SUCCESS
+            : 0xC00000A3 /* STATUS_DEVICE_NOT_READY */;
+    }
+
+    if (verb == u"clip") {
+        // Format: clip\t<text>
+        std::string clip = narrow(text.substr(tab + 1));
+        if (clip.size() > 4000) clip.resize(4000);
+        std::string escaped;
+        escaped.reserve(clip.size());
+        for (char c : clip) {
+            if (c == '\\') escaped += "\\\\";
+            else if (c == '\n') escaped += "\\n";
+            else if (c != '\r') escaped.push_back(c);
+        }
+        return win32k::tell_display("clip " + escaped)
+            ? st::SUCCESS
+            : 0xC00000A3 /* STATUS_DEVICE_NOT_READY */;
+    }
+
     std::string what = narrow(text.substr(tab + 1));
     if (verb != u"open" && verb != u"share") return st::INVALID_PARAMETER;
     if (what.compare(0, 7, "http://") != 0 && what.compare(0, 8, "https://") != 0) {
@@ -30,7 +88,7 @@ NTSTATUS android_ioctl(u32 code, u64 in, u32 in_len) {
         if (u32 access = 0x80000000 /*GENERIC_READ*/; !nt_success(s = may_open_file(rp.host, false, access))) return s;
         what = rp.host;
     }
-    if (std::any_of(what.begin(), what.end(), [](char c) { return c == '\n'; })) return st::INVALID_PARAMETER;
+    if (has_ctrl_nl(what)) return st::INVALID_PARAMETER;
     return win32k::tell_display(narrow(verb) + " " + what) ? st::SUCCESS : 0xC00000A3 /* STATUS_DEVICE_NOT_READY */;
 }
 

@@ -1,0 +1,23 @@
+LIBRARY KernelBase.dll
+EXPORTS
+    CloseHandle
+    CreateFile2
+    CreateFileW
+    DeleteFileW
+    DeviceIoControl
+    ExitProcess
+    FlushFileBuffers
+    GetFileSizeEx
+    GetLastError
+    GetLocalTime
+    GetModuleFileNameW
+    GetModuleHandleW
+    GetProcessHeap
+    GetSystemTimeAsFileTime
+    GetTickCount64
+    HeapAlloc
+    HeapFree
+    MoveFileExW
+    OutputDebugStringW
+    ReadFile
+    WriteFile
