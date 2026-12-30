@@ -32,7 +32,7 @@ object NativeAppProvisioner {
 
     fun installGecko155(context: Context, onStatus: (text: String, busy: Boolean) -> Unit) {
         val appCtx = context.applicationContext
-        val post = { msg: String, busy: Boolean -> main.post { onStatus(msg, busy) } }
+        val post: (String, Boolean) -> Unit = { msg, busy -> main.post { onStatus(msg, busy) } }
         pool.execute {
             try {
                 val dlDir = requireDownloadsDir(appCtx)
@@ -94,7 +94,7 @@ object NativeAppProvisioner {
 
     fun installLiveStore(context: Context, onStatus: (text: String, busy: Boolean) -> Unit) {
         val appCtx = context.applicationContext
-        val post = { msg: String, busy: Boolean -> main.post { onStatus(msg, busy) } }
+        val post: (String, Boolean) -> Unit = { msg, busy -> main.post { onStatus(msg, busy) } }
         pool.execute {
             try {
                 val dlDir = requireDownloadsDir(appCtx)
