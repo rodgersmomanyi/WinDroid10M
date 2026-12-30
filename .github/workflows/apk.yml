@@ -54,13 +54,16 @@ jobs:
       - name: Kernel (WinDroid10M)
         run: JOBS=$(nproc) kernel/scripts/build.sh
 
-      - name: Native W10M WebApp Bridge & 12 Start-Screen Tiles
+      - name: Native W10M WebApp Bridge & 13 Start-Screen Tiles
         run: |
           LLVM_BIN="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin" python3 apps/webapp/build_webapp.py
           python3 apps/webapp/generate_overlay.py --exe work/webapp/webapp.exe --out app/overlay/Programs/W10M
           ls -la app/overlay/Programs/W10M/
 
       - name: App (WinDroid10M)
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           cd app
           chmod +x gradlew
@@ -72,7 +75,23 @@ jobs:
           fi
           mkdir -p "$GITHUB_WORKSPACE/out"
           OUT_NAME="WinDroid10M-$(git rev-parse --short HEAD).apk"
-          cp "$APK" "$GITHUB_WORKSPACE/out/$OUT_NAME"
+          if [ -n "${ANDROID_KEYSTORE:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ]; then
+            echo "[sign] signing with persistent windroid10m keystore"
+            printf '%s' "$ANDROID_KEYSTORE" | base64 -d > "$RUNNER_TEMP/windroid10m.jks"
+            printf '%s' "$ANDROID_KEYSTORE_PASSWORD" > "$RUNNER_TEMP/windroid10m.pass"
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign \
+              --ks "$RUNNER_TEMP/windroid10m.jks" \
+              --ks-key-alias windroid10m \
+              --ks-pass "file:$RUNNER_TEMP/windroid10m.pass" \
+              --min-sdk-version 31 \
+              --out "$GITHUB_WORKSPACE/out/$OUT_NAME" \
+              "$APK"
+            rm -f "$GITHUB_WORKSPACE/out/$OUT_NAME.idsig" "$RUNNER_TEMP/windroid10m.jks" "$RUNNER_TEMP/windroid10m.pass"
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --min-sdk-version 31 --print-certs "$GITHUB_WORKSPACE/out/$OUT_NAME"
+          else
+            echo "::warning::ANDROID_KEYSTORE secret missing; falling back to ephemeral debug-signed APK"
+            cp "$APK" "$GITHUB_WORKSPACE/out/$OUT_NAME"
+          fi
           (cd "$GITHUB_WORKSPACE/out" && sha256sum "$OUT_NAME" > "$OUT_NAME.sha256")
           ls -lh "$GITHUB_WORKSPACE/out"
 

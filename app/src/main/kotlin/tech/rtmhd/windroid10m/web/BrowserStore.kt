@@ -24,6 +24,7 @@ object BrowserStore {
     private const val KEY_DARK = "force_dark"
     private const val KEY_DATA_SAVER = "data_saver"
     private const val KEY_BG_AUDIO = "bg_audio"
+    private const val KEY_COHERENCE = "coherence_mode"
     private const val MAX_HISTORY = 300
     private const val MAX_DOWNLOADS = 100
 
@@ -40,6 +41,9 @@ object BrowserStore {
 
     fun backgroundAudio(context: Context): Boolean = prefs(context).getBoolean(KEY_BG_AUDIO, true)
     fun setBackgroundAudio(context: Context, on: Boolean) = prefs(context).edit().putBoolean(KEY_BG_AUDIO, on).apply()
+
+    fun coherenceMode(context: Context): Boolean = prefs(context).getBoolean(KEY_COHERENCE, true)
+    fun setCoherenceMode(context: Context, on: Boolean) = prefs(context).edit().putBoolean(KEY_COHERENCE, on).apply()
 
     fun searchEngine(context: Context): SearchEngine {
         val name = prefs(context).getString(KEY_ENGINE, SearchEngine.GOOGLE.name)

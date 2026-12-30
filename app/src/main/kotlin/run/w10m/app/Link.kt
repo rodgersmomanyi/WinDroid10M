@@ -51,6 +51,15 @@ class Link(private val name: String, private var width: Int, private var height:
         /** Bridge request from a W10M Start tile WebApp bridge (webapp.exe). */
         fun onOpenWebApp(appId: String, url: String) {}
 
+        /** W10M switched away from a Coherence WebApp bridge (webapp.exe hidden). */
+        fun onHideWebApp(appId: String) {}
+
+        /** W10M hardware/nav Back button was pressed while a Coherence WebApp bridge was active. */
+        fun onWebAppBack(appId: String) {}
+
+        /** W10M status bar and navigation bar heights reported in permille (0..400). */
+        fun onWebAppBounds(topPermille: Int, bottomPermille: Int) {}
+
         /** Bridge request to open App Store+. */
         fun onOpenStore(query: String) {}
 
@@ -240,6 +249,22 @@ class Link(private val name: String, private var width: Int, private var height:
                 val sp = rest.indexOf(' ')
                 if (sp > 0) listener.onOpenWebApp(rest.substring(0, sp), rest.substring(sp + 1).trim())
                 else if (rest.isNotEmpty()) listener.onOpenWebApp(rest, "")
+            }
+            line.startsWith("s webapp_hide ") -> {
+                val appId = line.removePrefix("s webapp_hide ").trim()
+                if (appId.isNotEmpty()) listener.onHideWebApp(appId)
+            }
+            line.startsWith("s webapp_back ") -> {
+                val appId = line.removePrefix("s webapp_back ").trim()
+                if (appId.isNotEmpty()) listener.onWebAppBack(appId)
+            }
+            line.startsWith("s webapp_bounds ") -> {
+                val parts = line.removePrefix("s webapp_bounds ").trim().split(' ')
+                val top = parts.getOrNull(0)?.toIntOrNull()
+                val bottom = parts.getOrNull(1)?.toIntOrNull()
+                if (top != null && bottom != null && top in 0..400 && bottom in 0..400) {
+                    listener.onWebAppBounds(top, bottom)
+                }
             }
             line == "s store" -> listener.onOpenStore("")
             line.startsWith("s store ") -> listener.onOpenStore(line.removePrefix("s store ").trim())

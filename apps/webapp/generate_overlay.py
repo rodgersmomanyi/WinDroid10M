@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""generate_overlay.py: generates 12 native W10M UWP Start-screen bridge packages under
+"""generate_overlay.py: generates 13 native W10M UWP Start-screen bridge packages under
 app/overlay/Programs/W10M/ plus webapp_template.exe for on-device custom WebApp tile pinning."""
 import argparse
 import os
@@ -209,6 +209,23 @@ PACKAGES = [
             ["box", 51, 50, 7, 7, 1],
             ["box", 42, 59, 7, 7, 1],
             ["box", 51, 59, 7, 7, 1],
+        ],
+    },
+    {
+        "name": "W10M.LiveStore",
+        "id": "livestore",
+        "verb": "webapp",
+        "url": "https://store.live.net.co/",
+        "version": "1.0.0",
+        "product": "8e4a1f01-7b3c-4d2e-9a10-100000000013",
+        "title": ["Live Store", "Live Store"],
+        "about": ["Live Store (One Live) in WinDroid10M", "在 WinDroid10M 中打开 Live Store"],
+        "icon": [
+            ["box", 18, 34, 64, 50, 8, "line", 6],
+            ["ring", 50, 34, 15, 6],
+            ["cut", ["box", 18, 36, 64, 48, 0]],
+            ["box", 18, 34, 64, 50, 8, "line", 6],
+            ["poly", [50, 44, 63, 59, 50, 74, 37, 59]],
         ],
     },
 ]

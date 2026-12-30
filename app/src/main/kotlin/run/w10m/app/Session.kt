@@ -64,6 +64,9 @@ class Session private constructor(private val context: Context) : Link.Listener 
     @Volatile var onSoundHint: (Sound.Hint) -> Unit = {}
     /** WinDroid10M bridge callbacks invoked on main thread. */
     @Volatile var onOpenWebApp: ((appId: String, url: String) -> Unit)? = null
+    @Volatile var onHideWebApp: ((appId: String) -> Unit)? = null
+    @Volatile var onWebAppBack: ((appId: String) -> Unit)? = null
+    @Volatile var onWebAppBounds: ((topPermille: Int, bottomPermille: Int) -> Unit)? = null
     @Volatile var onOpenStore: ((query: String) -> Unit)? = null
     @Volatile var onShareFile: ((hostPath: String) -> Unit)? = null
     @Volatile private var visible = false
@@ -571,6 +574,18 @@ class Session private constructor(private val context: Context) : Link.Listener 
                 )
             }
         }
+    }
+
+    override fun onHideWebApp(appId: String) {
+        main.post { onHideWebApp?.invoke(appId) }
+    }
+
+    override fun onWebAppBack(appId: String) {
+        main.post { onWebAppBack?.invoke(appId) }
+    }
+
+    override fun onWebAppBounds(topPermille: Int, bottomPermille: Int) {
+        main.post { onWebAppBounds?.invoke(topPermille, bottomPermille) }
     }
 
     override fun onOpenStore(query: String) {

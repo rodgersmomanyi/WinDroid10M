@@ -368,6 +368,57 @@ class StoreHubActivity : Activity() {
     }
 
     private fun renderPackages() {
+        // Featured native W10M apps (downloaded fresh on-device, never bundled in APK)
+        contentArea.addView(sectionHeader("Featured Native W10M Apps (1-Tap Install)"))
+        contentArea.addView(
+            buildFeaturedCard(
+                glyph = "G",
+                glyphBg = 0xFFFF7139.toInt(),
+                title = "Gecko 155 (Firefox Engine)",
+                subtitle = "Native ARM W10M browser · Self-contained C++ runtime (~105 MB) · Computershik73/gecko-w10m",
+                actionLabel = "Install",
+                onAction = { statusTv, actionBtn ->
+                    actionBtn.isEnabled = false
+                    NativeAppProvisioner.installGecko155(this) { msg, busy ->
+                        if (isDestroyed || isFinishing) return@installGecko155
+                        statusTv.visibility = View.VISIBLE
+                        statusTv.text = msg
+                        actionBtn.isEnabled = !busy
+                    }
+                },
+            ),
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) },
+        )
+        contentArea.addView(
+            buildFeaturedCard(
+                glyph = "🛍",
+                glyphBg = 0xFF6B21A8.toInt(),
+                title = "Live Store (One Live)",
+                subtitle = "Community W10M app store (~17 MB) · Needs .NET Native 1.7 ARM deps for native app",
+                actionLabel = "Install",
+                secondaryLabel = "Open Web Store",
+                onSecondary = {
+                    startActivity(
+                        Intent(this@StoreHubActivity, MainActivity::class.java)
+                            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            .putExtra(MainActivity.EXTRA_OPEN_WEBAPP, "livestore")
+                            .putExtra(MainActivity.EXTRA_OPEN_URL, "https://store.live.net.co/"),
+                    )
+                    finish()
+                },
+                onAction = { statusTv, actionBtn ->
+                    actionBtn.isEnabled = false
+                    NativeAppProvisioner.installLiveStore(this) { msg, busy ->
+                        if (isDestroyed || isFinishing) return@installLiveStore
+                        statusTv.visibility = View.VISIBLE
+                        statusTv.text = msg
+                        actionBtn.isEnabled = !busy
+                    }
+                },
+            ),
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) },
+        )
+
         val pickBtn = Button(this).apply {
             text = "Install Local .APPX / .XAP / .MSIX / .ZIP"
             setTextColor(Color.WHITE)
@@ -384,7 +435,9 @@ class StoreHubActivity : Activity() {
                 startActivity(Intent(this@StoreHubActivity, FilesActivity::class.java))
             }
         }
-        contentArea.addView(pickBtn, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        contentArea.addView(pickBtn, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            topMargin = dp(14)
+        })
         contentArea.addView(filesBtn, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
             topMargin = dp(10)
         })
@@ -392,6 +445,8 @@ class StoreHubActivity : Activity() {
         // Community repositories quick links (opened in Chromium)
         contentArea.addView(sectionHeader("W10M Community Sources"))
         val links = listOf(
+            "Live Store (One Live)" to "https://store.live.net.co/",
+            "Gecko W10M Releases (Firefox 155)" to "https://github.com/Computershik73/gecko-w10m/releases",
             "Windows Universal Tool (WUT)" to "https://github.com/basharast/wut/releases",
             "W10M Group Releases (GitHub)" to "https://github.com/W10M-Group",
             "WindySha / WinDroid Releases" to "https://github.com/WindySha/WinDroid/releases",
@@ -456,6 +511,93 @@ class StoreHubActivity : Activity() {
                 })
             }
         }
+    }
+
+    private fun buildFeaturedCard(
+        glyph: String,
+        glyphBg: Int,
+        title: String,
+        subtitle: String,
+        actionLabel: String,
+        secondaryLabel: String? = null,
+        onSecondary: (() -> Unit)? = null,
+        onAction: (statusTv: TextView, actionBtn: TextView) -> Unit,
+    ): LinearLayout {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ColorDrawable(cardBg)
+            val p = dp(12)
+            setPadding(p, p, p, p)
+        }
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val icon = TextView(this).apply {
+            text = glyph
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = ColorDrawable(glyphBg)
+        }
+        topRow.addView(icon, LinearLayout.LayoutParams(dp(44), dp(44)))
+
+        val info = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), 0, dp(4), 0)
+        }
+        info.addView(TextView(this).apply {
+            text = title
+            setTextColor(fg)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        })
+        info.addView(TextView(this).apply {
+            text = subtitle
+            setTextColor(fg)
+            alpha = 0.72f
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        })
+        topRow.addView(info, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        card.addView(topRow)
+
+        val statusTv = TextView(this).apply {
+            setTextColor(accent)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            visibility = View.GONE
+            setPadding(0, dp(8), 0, 0)
+        }
+        card.addView(statusTv)
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, dp(10), 0, 0)
+        }
+        if (secondaryLabel != null && onSecondary != null) {
+            btnRow.addView(TextView(this).apply {
+                text = secondaryLabel
+                setTextColor(fg)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                background = ColorDrawable(if (colors.light) 0xFFD0D0D0.toInt() else 0xFF333333.toInt())
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                setOnClickListener { onSecondary() }
+            }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                marginEnd = dp(8)
+            })
+        }
+        val actionBtn = TextView(this).apply {
+            text = actionLabel
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            background = ColorDrawable(accent)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+        }
+        actionBtn.setOnClickListener { onAction(statusTv, actionBtn) }
+        btnRow.addView(actionBtn)
+        card.addView(btnRow)
+        return card
     }
 
     private fun sectionHeader(label: String): TextView = TextView(this).apply {

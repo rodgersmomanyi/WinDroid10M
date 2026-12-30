@@ -29,6 +29,18 @@ bool valid_web_url(const std::string& u) {
     return u.empty() || u.compare(0, 7, "http://") == 0 || u.compare(0, 8, "https://") == 0 || u == "about:blank";
 }
 
+bool parse_permille(const std::string& s, int& out) {
+    if (s.empty() || s.size() > 3) return false;
+    int v = 0;
+    for (unsigned char c : s) {
+        if (!std::isdigit(c)) return false;
+        v = v * 10 + (c - '0');
+    }
+    if (v < 0 || v > 400) return false;
+    out = v;
+    return true;
+}
+
 }  // namespace
 
 NTSTATUS android_ioctl(u32 code, u64 in, u32 in_len) {
@@ -46,6 +58,29 @@ NTSTATUS android_ioctl(u32 code, u64 in, u32 in_len) {
         const std::string url = tab2 == std::u16string::npos ? std::string() : narrow(rest.substr(tab2 + 1));
         if (!valid_app_id(app_id) || has_ctrl_nl(url) || !valid_web_url(url)) return st::INVALID_PARAMETER;
         return win32k::tell_display(url.empty() ? ("webapp " + app_id) : ("webapp " + app_id + " " + url))
+            ? st::SUCCESS
+            : 0xC00000A3 /* STATUS_DEVICE_NOT_READY */;
+    }
+
+    if (verb == u"webapp_hide" || verb == u"webapp_back") {
+        // Format: webapp_hide\t<appId> | webapp_back\t<appId>
+        const std::string app_id = narrow(text.substr(tab + 1));
+        if (!valid_app_id(app_id)) return st::INVALID_PARAMETER;
+        return win32k::tell_display(narrow(verb) + " " + app_id)
+            ? st::SUCCESS
+            : 0xC00000A3 /* STATUS_DEVICE_NOT_READY */;
+    }
+
+    if (verb == u"webapp_bounds") {
+        // Format: webapp_bounds\t<topPermille>\t<bottomPermille>
+        const std::u16string rest = text.substr(tab + 1);
+        const size_t tab2 = rest.find(u'\t');
+        if (tab2 == std::u16string::npos) return st::INVALID_PARAMETER;
+        int top = 0, bottom = 0;
+        if (!parse_permille(narrow(rest.substr(0, tab2)), top) || !parse_permille(narrow(rest.substr(tab2 + 1)), bottom)) {
+            return st::INVALID_PARAMETER;
+        }
+        return win32k::tell_display("webapp_bounds " + std::to_string(top) + " " + std::to_string(bottom))
             ? st::SUCCESS
             : 0xC00000A3 /* STATUS_DEVICE_NOT_READY */;
     }

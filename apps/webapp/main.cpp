@@ -68,7 +68,26 @@ struct WebAppBridge : App {
         }
     }
 
+    void report_bounds() {
+        auto win = ask(statics<IWindowStatics>(u"Windows.UI.Xaml.Window"), &IWindowStatics::get_Current);
+        auto view = ask(statics<IApplicationViewStatics2>(u"Windows.UI.ViewManagement.ApplicationView"), &IApplicationViewStatics2::GetForCurrentView);
+        if (!win || !view) return;
+        Rect w = ask(win, &IWindow::get_Bounds);
+        Rect v = ask(view, &IApplicationView2::get_VisibleBounds);
+        if (w.Height <= 1.0f || v.Height <= 1.0f) return;
+        float top_px = max(v.Y - w.Y, 0.0f);
+        float bottom_px = max((w.Y + w.Height) - (v.Y + v.Height), 0.0f);
+        int top_pm = (int)((top_px * 1000.0f) / w.Height + 0.5f);
+        int bottom_pm = (int)((bottom_px * 1000.0f) / w.Height + 0.5f);
+        if (top_pm < 0) top_pm = 0;
+        if (top_pm > 400) top_pm = 400;
+        if (bottom_pm < 0) bottom_pm = 0;
+        if (bottom_pm > 400) bottom_pm = 400;
+        send_android(Text(u"webapp_bounds\t") + Text::of((i64)top_pm) + u"\t" + Text::of((i64)bottom_pm));
+    }
+
     void trigger(const Text& target_id, const Text& target_url) {
+        if (app_verb != u"store") report_bounds();
         Text payload;
         if (app_verb == u"store") {
             payload = Text(u"store\t") + target_url;
@@ -108,6 +127,21 @@ struct WebAppBridge : App {
 
     void again() override {
         trigger(app_id, app_url);
+    }
+
+    void seen(bool visible) override {
+        if (app_verb == u"store") return;
+        if (!visible) {
+            send_android(Text(u"webapp_hide\t") + app_id);
+        } else if (triggered_on_launch) {
+            trigger(app_id, app_url);
+        }
+    }
+
+    bool back() override {
+        if (app_verb == u"store") return false;
+        send_android(Text(u"webapp_back\t") + app_id);
+        return true;
     }
 
     using App::open;

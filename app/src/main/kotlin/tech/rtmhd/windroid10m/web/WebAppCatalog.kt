@@ -134,6 +134,15 @@ object WebAppCatalog {
             pinnedByDefault = true,
         ),
         WebAppSpec(
+            id = "livestore",
+            title = "Live Store",
+            url = "https://store.live.net.co/",
+            accentColor = 0xFF6B21A8.toInt(),
+            category = "Store",
+            glyph = "🛍",
+            pinnedByDefault = true,
+        ),
+        WebAppSpec(
             id = "gmail",
             title = "Gmail",
             url = "https://mail.google.com/mail/mu/",

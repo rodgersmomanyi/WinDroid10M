@@ -61,6 +61,7 @@ class ChromiumDockOverlay(
     private val onRequestGeolocation: (String, GeolocationPermissions.Callback) -> Unit,
     private val onOpenStore: () -> Unit,
     private val onMinimizedToWindows: () -> Unit,
+    private val onCoherenceChanged: () -> Unit = {},
 ) : FrameLayout(activity) {
 
     private class LiveSession(
@@ -87,16 +88,31 @@ class ChromiumDockOverlay(
     private val dlPool = Executors.newSingleThreadExecutor()
     private val sessions = linkedMapOf<String, LiveSession>()
     private var activeKey: String? = null
+    private var hostedAppId: String? = null
     private var immersive = false
+    private var coherenceActive = false
+    private var frameLeft = 0
+    private var frameTop = 0
+    private var frameWidth = 0
+    private var frameHeight = 0
+    private var androidSysTop = 0
+    private var androidNavBottom = 0
     private var browserTabSeq = 1
 
     private val topBar: LinearLayout
     private val appStrip: LinearLayout
     private val appStripTitle: TextView
+    private val appSwitcherBtn: TextView
+    private val appMenuBtn: TextView
     private val browserStrip: LinearLayout
     private val urlBar: EditText
+    private val reloadGlyph: TextView
+    private val bookmarkGlyph: TextView
+    private val edgeSwitcherBtn: TextView
+    private val edgeMenuBtn: TextView
     private val progressBar: ProgressBar
     private val webHost: FrameLayout
+    private val bottomEdgeHost: LinearLayout
     private val bottomBar: LinearLayout
     private val switcherBtn: TextView
     private val fullscreenHost: FrameLayout
@@ -136,6 +152,15 @@ class ChromiumDockOverlay(
             marginStart = dp(4)
         })
         appStrip.addView(barGlyph("↻", Color.WHITE) { activeSession()?.webView?.reload() })
+        appSwitcherBtn = barGlyph("⧉ 1", Color.WHITE) { showSwitcherDialog() }.apply {
+            textSize = 13f
+            visibility = View.GONE
+        }
+        appStrip.addView(appSwitcherBtn)
+        appMenuBtn = barGlyph("⋯", Color.WHITE) { showMenuDialog() }.apply {
+            visibility = View.GONE
+        }
+        appStrip.addView(appMenuBtn)
         appStrip.addView(barGlyph("↗", Color.WHITE) { openInNativeAndroid() })
         appStrip.addView(barGlyph("⛶", Color.WHITE) { toggleImmersive() })
         topBar.addView(appStrip, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
@@ -166,8 +191,19 @@ class ChromiumDockOverlay(
         browserStrip.addView(urlBar, LinearLayout.LayoutParams(0, dp(38), 1f).apply {
             marginEnd = dp(4)
         })
-        browserStrip.addView(barGlyph("↻", Color.WHITE) { activeSession()?.webView?.reload() })
-        browserStrip.addView(barGlyph("★", Color.WHITE) { toggleBookmarkActive() })
+        reloadGlyph = barGlyph("↻", Color.WHITE) { activeSession()?.webView?.reload() }
+        bookmarkGlyph = barGlyph("★", Color.WHITE) { toggleBookmarkActive() }
+        edgeSwitcherBtn = barGlyph("⧉ 1", Color.WHITE) { showSwitcherDialog() }.apply {
+            textSize = 13f
+            visibility = View.GONE
+        }
+        edgeMenuBtn = barGlyph("⋯", Color.WHITE) { showMenuDialog() }.apply {
+            visibility = View.GONE
+        }
+        browserStrip.addView(reloadGlyph)
+        browserStrip.addView(bookmarkGlyph)
+        browserStrip.addView(edgeSwitcherBtn)
+        browserStrip.addView(edgeMenuBtn)
         topBar.addView(browserStrip, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         progressBar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
@@ -182,7 +218,14 @@ class ChromiumDockOverlay(
         }
         mainCol.addView(webHost, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
 
-        // Authentic W10M bottom navigation bar
+        // In Coherence Mode, W10M Edge-style bottom omnibox docks right above real W10M ← ⊞ 🔍 nav bar.
+        bottomEdgeHost = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        mainCol.addView(bottomEdgeHost, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        // Authentic W10M bottom navigation bar (shown when Coherence Mode is off)
         bottomBar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -204,15 +247,65 @@ class ChromiumDockOverlay(
         addView(fullscreenHost, LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
         setOnApplyWindowInsetsListener { _, insets ->
-            val sysTop = insets.getInsets(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
-            val navBottom = insets.getInsets(WindowInsets.Type.navigationBars() or WindowInsets.Type.ime()).bottom
-            topBar.setPadding(0, sysTop, 0, 0)
-            bottomBar.setPadding(0, 0, 0, navBottom)
+            androidSysTop = insets.getInsets(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
+            androidNavBottom = insets.getInsets(WindowInsets.Type.navigationBars() or WindowInsets.Type.ime()).bottom
+            syncChromePlacement()
             insets
         }
     }
 
-    fun openWebApp(appId: String, overrideUrl: String = "") {
+    fun setCoherenceFrame(active: Boolean, left: Int, top: Int, width: Int, height: Int) {
+        val changed = coherenceActive != active ||
+            frameLeft != left || frameTop != top || frameWidth != width || frameHeight != height
+        coherenceActive = active
+        frameLeft = left
+        frameTop = top
+        frameWidth = width
+        frameHeight = height
+        if (changed) {
+            syncChromePlacement()
+            applyChromeTheme()
+        }
+    }
+
+    fun refreshTheme() {
+        applyChromeTheme()
+        syncChromePlacement()
+    }
+
+    fun onHostHide(appId: String) {
+        if (!isShowing) return
+        if (hostedAppId == null || hostedAppId.equals(appId, ignoreCase = true)) {
+            minimizeToWindows()
+        }
+    }
+
+    fun onHostBack(appId: String, onExitToStart: () -> Unit) {
+        if (!isShowing) {
+            onExitToStart()
+            return
+        }
+        if (customView != null) {
+            exitFullscreen()
+            return
+        }
+        if (immersive) {
+            immersive = false
+            syncChromePlacement()
+            applyChromeTheme()
+            return
+        }
+        val active = activeSession()
+        if (active != null && active.webView.canGoBack()) {
+            active.webView.goBack()
+            return
+        }
+        minimizeToWindows()
+        onExitToStart()
+    }
+
+    fun openWebApp(appId: String, overrideUrl: String = "", fromWindowsGuest: Boolean = false) {
+        hostedAppId = if (fromWindowsGuest) appId.ifBlank { null } else null
         val spec = WebAppCatalog.find(activity, appId) ?: WebAppSpec(
             id = if (appId.isBlank()) "chromium" else appId,
             title = if (overrideUrl.isNotBlank()) Uri.parse(overrideUrl).host ?: "Chromium" else "Chromium",
@@ -268,8 +361,8 @@ class ChromiumDockOverlay(
         }
         if (immersive) {
             immersive = false
-            topBar.visibility = View.VISIBLE
-            bottomBar.visibility = View.VISIBLE
+            syncChromePlacement()
+            applyChromeTheme()
             return true
         }
         val active = activeSession()
@@ -283,6 +376,7 @@ class ChromiumDockOverlay(
 
     fun minimizeToWindows() {
         exitFullscreen()
+        hostedAppId = null
         visibility = View.GONE
         if (!BrowserStore.backgroundAudio(activity)) {
             activeSession()?.webView?.onPause()
@@ -304,6 +398,7 @@ class ChromiumDockOverlay(
     private fun showOverlay() {
         visibility = View.VISIBLE
         bringToFront()
+        syncChromePlacement()
         applyChromeTheme()
         updateSwitcherCount()
         requestApplyInsets()
@@ -347,6 +442,7 @@ class ChromiumDockOverlay(
             s.webView.visibility = if (s.key == key) View.VISIBLE else View.GONE
         }
         target.webView.onResume()
+        syncChromePlacement()
         applyChromeTheme()
         updateSwitcherCount()
         if (target.spec.isBrowser) {
@@ -374,32 +470,114 @@ class ChromiumDockOverlay(
         updateSwitcherCount()
     }
 
+    private fun moveStripTo(child: View, parent: LinearLayout, heightPx: Int) {
+        if (child.parent === parent) return
+        (child.parent as? android.view.ViewGroup)?.removeView(child)
+        parent.addView(child, LinearLayout.LayoutParams(MATCH_PARENT, heightPx))
+    }
+
+    private fun isFramed(): Boolean =
+        coherenceActive && !immersive && customView == null && frameWidth > 0 && frameHeight > 0
+
+    private fun syncChromePlacement() {
+        val framed = isFramed()
+        val isBrowser = activeSession()?.spec?.isBrowser ?: true
+        val lp = (layoutParams as? FrameLayout.LayoutParams)
+            ?: FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)
+        if (framed) {
+            lp.width = frameWidth
+            lp.height = frameHeight
+            lp.leftMargin = frameLeft
+            lp.topMargin = frameTop
+            lp.gravity = Gravity.TOP or Gravity.START
+            topBar.setPadding(0, 0, 0, 0)
+            bottomBar.setPadding(0, 0, 0, 0)
+            bottomBar.visibility = View.GONE
+            edgeSwitcherBtn.visibility = View.VISIBLE
+            edgeMenuBtn.visibility = View.VISIBLE
+            appSwitcherBtn.visibility = View.VISIBLE
+            appMenuBtn.visibility = View.VISIBLE
+            if (isBrowser) {
+                moveStripTo(progressBar, bottomEdgeHost, dp(3))
+                moveStripTo(browserStrip, bottomEdgeHost, WRAP_CONTENT)
+                topBar.visibility = View.GONE
+                bottomEdgeHost.visibility = View.VISIBLE
+            } else {
+                moveStripTo(browserStrip, topBar, WRAP_CONTENT)
+                moveStripTo(progressBar, topBar, dp(3))
+                bottomEdgeHost.visibility = View.GONE
+                topBar.visibility = View.VISIBLE
+            }
+        } else {
+            lp.width = MATCH_PARENT
+            lp.height = MATCH_PARENT
+            lp.leftMargin = 0
+            lp.topMargin = 0
+            lp.gravity = Gravity.TOP or Gravity.START
+            topBar.setPadding(0, if (immersive) 0 else androidSysTop, 0, 0)
+            bottomBar.setPadding(0, 0, 0, if (immersive) 0 else androidNavBottom)
+            moveStripTo(browserStrip, topBar, WRAP_CONTENT)
+            moveStripTo(progressBar, topBar, dp(3))
+            bottomEdgeHost.visibility = View.GONE
+            bottomBar.visibility = if (immersive) View.GONE else View.VISIBLE
+            edgeSwitcherBtn.visibility = View.GONE
+            edgeMenuBtn.visibility = View.GONE
+            appSwitcherBtn.visibility = View.GONE
+            appMenuBtn.visibility = View.GONE
+            topBar.visibility = if (immersive) View.GONE else View.VISIBLE
+        }
+        layoutParams = lp
+        requestLayout()
+    }
+
     private fun applyChromeTheme() {
         val colors = Colors.of(activity)
         val active = activeSession()
         val isBrowser = active?.spec?.isBrowser ?: true
         val accent = active?.spec?.accentColor ?: colors.accent
-        progressBar.progressDrawable.setTint(colors.accent or (0xFF shl 24))
-        val stripColor = if (isBrowser) {
-            if (active?.incognito == true) 0xFF1F2937.toInt() else 0xFF141414.toInt()
-        } else {
-            accent or (0xFF shl 24)
+        val isIncognito = active?.incognito == true
+        val lightChrome = !isIncognito && colors.light && isFramed()
+        val stripBg = when {
+            isIncognito -> 0xFF1F2937.toInt()
+            lightChrome -> 0xFFF2F2F2.toInt()
+            else -> 0xFF141414.toInt()
         }
-        topBar.setBackgroundColor(stripColor)
+        val stripFg = if (lightChrome) Color.BLACK else Color.WHITE
+        val inputBg = when {
+            isIncognito -> 0xFF374151.toInt()
+            lightChrome -> 0xFFE0E0E0.toInt()
+            else -> 0xFF2B2B2B.toInt()
+        }
+        progressBar.progressDrawable.setTint(colors.accent or (0xFF shl 24))
+        topBar.setBackgroundColor(if (isBrowser) stripBg else (accent or (0xFF shl 24)))
+        bottomEdgeHost.setBackgroundColor(stripBg)
         appStrip.setBackgroundColor(accent or (0xFF shl 24))
-        browserStrip.setBackgroundColor(if (active?.incognito == true) 0xFF1F2937.toInt() else 0xFF141414.toInt())
+        browserStrip.setBackgroundColor(stripBg)
+        urlBar.setBackgroundColor(inputBg)
+        urlBar.setTextColor(stripFg)
+        urlBar.setHintTextColor(if (lightChrome) 0xFF666666.toInt() else 0xFF999999.toInt())
+        reloadGlyph.setTextColor(stripFg)
+        bookmarkGlyph.setTextColor(stripFg)
+        edgeSwitcherBtn.setTextColor(stripFg)
+        edgeMenuBtn.setTextColor(stripFg)
         appStrip.visibility = if (isBrowser) View.GONE else View.VISIBLE
         browserStrip.visibility = if (isBrowser) View.VISIBLE else View.GONE
-        topBar.visibility = if (immersive) View.GONE else View.VISIBLE
-        bottomBar.visibility = if (immersive) View.GONE else View.VISIBLE
+        if (!isFramed()) {
+            topBar.visibility = if (immersive) View.GONE else View.VISIBLE
+            bottomBar.visibility = if (immersive) View.GONE else View.VISIBLE
+        }
     }
 
     private fun updateSwitcherCount() {
-        switcherBtn.text = "⧉ ${sessions.size.coerceAtLeast(1)}"
+        val label = "⧉ ${sessions.size.coerceAtLeast(1)}"
+        switcherBtn.text = label
+        edgeSwitcherBtn.text = label
+        appSwitcherBtn.text = label
     }
 
     private fun toggleImmersive() {
         immersive = !immersive
+        syncChromePlacement()
         applyChromeTheme()
         if (immersive) {
             Toast.makeText(activity, "Press Back to show navigation bars", Toast.LENGTH_SHORT).show()
@@ -540,6 +718,7 @@ class ChromiumDockOverlay(
                 fullscreenHost.removeAllViews()
                 fullscreenHost.addView(view, LayoutParams(MATCH_PARENT, MATCH_PARENT))
                 fullscreenHost.visibility = View.VISIBLE
+                syncChromePlacement()
                 activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             }
 
@@ -594,6 +773,7 @@ class ChromiumDockOverlay(
         customView = null
         customViewCallback?.onCustomViewHidden()
         customViewCallback = null
+        syncChromePlacement()
         activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
     }
 
@@ -675,7 +855,12 @@ class ChromiumDockOverlay(
         val adBlock = BrowserStore.adBlockEnabled(activity)
         val dark = BrowserStore.forceDarkMode(activity)
         val dataSaver = BrowserStore.dataSaver(activity)
+        val coh = BrowserStore.coherenceMode(activity)
         val items = listOf(
+            "Coherence Mode (Inside W10M): ${if (coh) "ON" else "OFF"}" to {
+                BrowserStore.setCoherenceMode(activity, !coh)
+                onCoherenceChanged()
+            },
             "New Chromium Tab" to { openNewBrowserTab() },
             "New InPrivate Tab" to { openNewBrowserTab(incognito = true) },
             "Desktop Site: ${if (active.desktopMode) "ON" else "OFF"}" to {

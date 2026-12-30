@@ -11,14 +11,14 @@ import generate_overlay  # noqa: E402
 
 
 class GenerateOverlayTest(unittest.TestCase):
-    def test_generates_all_12_packages_and_template(self):
+    def test_generates_all_13_packages_and_template(self):
         with tempfile.TemporaryDirectory() as tmp:
             dummy_exe = os.path.join(tmp, "webapp.exe")
             with open(dummy_exe, "wb") as f:
                 f.write(b"MZ" + b"\x00" * 64)
             out_dir = os.path.join(tmp, "overlay")
             count = generate_overlay.generate(dummy_exe, out_dir)
-            self.assertEqual(count, 12)
+            self.assertEqual(count, 13)
             self.assertTrue(os.path.isfile(os.path.join(out_dir, "webapp_template.exe")))
 
             seen_products = set()
@@ -51,6 +51,12 @@ class GenerateOverlayTest(unittest.TestCase):
                 cm = f.read()
             self.assertIn('Protocol Name="http"', cm)
             self.assertIn('Protocol Name="https"', cm)
+
+            # Live Store package must point to https://store.live.net.co/.
+            with open(os.path.join(out_dir, "W10M.LiveStore", "app.cfg"), encoding="utf-8") as f:
+                lsc = f.read()
+            self.assertIn("id=livestore", lsc)
+            self.assertIn("url=https://store.live.net.co/", lsc)
 
 
 if __name__ == "__main__":

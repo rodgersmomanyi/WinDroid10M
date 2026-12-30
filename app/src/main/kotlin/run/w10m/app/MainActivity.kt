@@ -64,6 +64,8 @@ class MainActivity : Activity() {
     private var pendingMediaPermission: PermissionRequest? = null
     private var pendingGeoOrigin: String? = null
     private var pendingGeoCallback: GeolocationPermissions.Callback? = null
+    private var w10mTopFrac = 0.038f
+    private var w10mBottomFrac = 0.075f
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -124,10 +126,17 @@ class MainActivity : Activity() {
                 }
                 placeMenu()
             },
+            onCoherenceChanged = {
+                updateCoherenceBounds()
+                placeMenu()
+            },
         )
         quickDock = QuickDockSheet(
             context = this,
-            onLaunchApp = { spec -> chromiumDock.openWebApp(spec.id, spec.url) },
+            onLaunchApp = { spec ->
+                updateCoherenceBounds()
+                chromiumDock.openWebApp(spec.id, spec.url)
+            },
             onOpenStore = { startActivity(Intent(this@MainActivity, StoreHubActivity::class.java)) },
             onSyncClipboard = {
                 val ok = ClipboardSync.pushAndroidToWindows(this@MainActivity, session, force = true)
@@ -166,7 +175,10 @@ class MainActivity : Activity() {
                 insets
             }
         }
-        screen.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeMenu() }
+        screen.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            placeMenu()
+            updateCoherenceBounds()
+        }
         setContentView(root)
         pages()
         window.insetsController?.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -186,7 +198,30 @@ class MainActivity : Activity() {
         session.onState = ::show
         session.onNewColors = { show(session.state) }
         session.onOpenWebApp = { appId, url ->
-            runOnUiThread { chromiumDock.openWebApp(appId, url) }
+            runOnUiThread {
+                updateCoherenceBounds()
+                chromiumDock.openWebApp(appId, url, fromWindowsGuest = true)
+            }
+        }
+        session.onHideWebApp = { appId ->
+            runOnUiThread { chromiumDock.onHostHide(appId) }
+        }
+        session.onWebAppBack = { appId ->
+            runOnUiThread {
+                chromiumDock.onHostBack(appId) {
+                    session.link?.let { l ->
+                        l.key(0x5B, true)  // VK_LWIN: return cleanly to W10M Start Screen
+                        l.key(0x5B, false)
+                    }
+                }
+            }
+        }
+        session.onWebAppBounds = { topPm, botPm ->
+            runOnUiThread {
+                w10mTopFrac = (topPm / 1000f).coerceIn(0f, 0.35f)
+                w10mBottomFrac = (botPm / 1000f).coerceIn(0f, 0.35f)
+                updateCoherenceBounds()
+            }
         }
         session.onOpenStore = { query ->
             runOnUiThread {
@@ -232,6 +267,7 @@ class MainActivity : Activity() {
         val appId = intent.getStringExtra(EXTRA_OPEN_WEBAPP)
         if (!appId.isNullOrBlank()) {
             val url = intent.getStringExtra(EXTRA_OPEN_URL).orEmpty()
+            updateCoherenceBounds()
             chromiumDock.openWebApp(appId, url)
             intent.removeExtra(EXTRA_OPEN_WEBAPP)
             intent.removeExtra(EXTRA_OPEN_URL)
@@ -278,6 +314,22 @@ class MainActivity : Activity() {
 
     private fun settings(page: String?) =
         startActivity(Intent(this, SettingsActivity::class.java).putExtra(SettingsActivity.FROM_WINDOWS, true).putExtra(SettingsActivity.PAGE, page))
+
+    /** Positions ChromiumDockOverlay inside real W10M chrome (between status bar and ← ⊞ 🔍 nav bar) when Coherence Mode is on. */
+    private fun updateCoherenceBounds() {
+        if (!::chromiumDock.isInitialized || !::screen.isInitialized || !::root.isInitialized) return
+        val want = tech.rtmhd.windroid10m.web.BrowserStore.coherenceMode(this) &&
+            session.state == Session.State.Running &&
+            screen.width > 0 && screen.height > 0
+        if (want) {
+            val topPx = (screen.height * w10mTopFrac).toInt().coerceIn(0, screen.height / 3)
+            val botPx = (screen.height * w10mBottomFrac).toInt().coerceIn(0, screen.height / 3)
+            val h = (screen.height - topPx - botPx).coerceAtLeast(100)
+            chromiumDock.setCoherenceFrame(true, screen.left, screen.top + topPx, screen.width, h)
+        } else {
+            chromiumDock.setCoherenceFrame(false, 0, 0, root.width, root.height)
+        }
+    }
 
     /** Android's bar at the top, or what the camera takes of the screen there. */
     private var bars = 0
@@ -519,6 +571,9 @@ class MainActivity : Activity() {
             session.onNewColors = {}
             session.onSoundHint = {}
             session.onOpenWebApp = null
+            session.onHideWebApp = null
+            session.onWebAppBack = null
+            session.onWebAppBounds = null
             session.onOpenStore = null
             session.camera.onAsk = {}
             session.wifi.onAsk = {}
@@ -547,6 +602,8 @@ class MainActivity : Activity() {
         // Windows has the whole screen; the time and the battery stay to be seen for who waits for a download.
         window.insetsController?.apply { if (windows) hide(WindowInsets.Type.systemBars()) else show(WindowInsets.Type.systemBars()) }
         placeMenu()
+        updateCoherenceBounds()
+        chromiumDock.refreshTheme()
         updateFpsHud()
         if (s is Session.State.Unpacking) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
