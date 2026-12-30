@@ -1820,6 +1820,50 @@ static void mount_all() {
         for (const char16_t* k : {u"Microsoft", u"DeviceReg", u"Install"}) devreg = &ensure(*devreg, k, false);
         set_dword(*devreg, u"MaxUnsignedApp", 0x7FFFFFFF);
     }
+    // 5. Patch ProductOptions\ProductPolicy sideloading limits in-place for AppXDeploymentServer.
+    if (RegNode* ctrl = reg_child(ensure(*system, widen(set), false), u"Control")) {
+        if (RegNode* prod = reg_child(*ctrl, u"ProductOptions")) {
+            if (const RegValue* policy = reg_value(*prod, u"ProductPolicy"); policy && policy->data.size() > 20) {
+                std::vector<u8> data = policy->data;
+                bool changed = false;
+                struct PolicyEntry {
+                    u16 size, name, type, data;
+                    u32 flags, reserved;
+                };
+                for (size_t at = 20; at + sizeof(PolicyEntry) <= data.size();) {
+                    PolicyEntry e;
+                    std::memcpy(&e, &data[at], sizeof(e));
+                    if (e.size < sizeof(e) + e.name + e.data || at + e.size > data.size()) break;
+                    if (e.type == 4 && e.data == 4 && e.name >= 2) {
+                        std::u16string name(e.name / 2, 0);
+                        std::memcpy(name.data(), &data[at + sizeof(e)], name.size() * 2);
+                        std::u16string up = upcase(name);
+                        u32 cur = 0;
+                        std::memcpy(&cur, &data[at + sizeof(e) + e.name], 4);
+                        if (up.find(u"MAXSIDELOADED") != std::u16string::npos ||
+                            up.find(u"MAXDEVELOPER") != std::u16string::npos ||
+                            up.find(u"MAXUNSIGNED") != std::u16string::npos) {
+                            u32 want_val = 0x7FFFFFFFu;
+                            if (cur != want_val) {
+                                std::memcpy(&data[at + sizeof(e) + e.name], &want_val, 4);
+                                changed = true;
+                                logf("[policy] patched %s: 0x%x -> 0x%x", narrow(name).c_str(), cur, want_val);
+                            }
+                        } else if (up.find(u"ALLOWALLTRUSTEDAPPS") != std::u16string::npos) {
+                            u32 want_val = 1u;
+                            if (cur != want_val) {
+                                std::memcpy(&data[at + sizeof(e) + e.name], &want_val, 4);
+                                changed = true;
+                                logf("[policy] patched %s: 0x%x -> 0x%x", narrow(name).c_str(), cur, want_val);
+                            }
+                        }
+                    }
+                    at += e.size;
+                }
+                if (changed) reg_set_value(*prod, u"ProductPolicy", policy->type, data.data(), data.size());
+            }
+        }
+    }
 }
 
 // Whether two keys and all in them are the same. What differs is logged.

@@ -998,6 +998,23 @@ class Windows(private val context: Context) {
             }
         }
 
+        if (hasW10MPrograms && !failed) {
+            val activeBridgeDirs = entries.asSequence()
+                .map { it.first }
+                .filter { it.startsWith("Programs/W10M/W10M.") }
+                .mapNotNull { it.split('/').getOrNull(2) }
+                .toSet()
+            val w10mDir = File(drive, "Programs/W10M")
+            for (dir in w10mDir.listFiles().orEmpty()) {
+                if (!dir.isDirectory) continue
+                if (!dir.name.startsWith("W10M.")) continue
+                if (dir.name in activeBridgeDirs) continue
+                if (!File(dir, "app.cfg").isFile) continue
+                WindowsFiles.deleteRecursivelySafe(dir)
+                Log.i(Session.TAG, "overlay pruned stale bridge: ${dir.name}")
+            }
+        }
+
         Log.i(Session.TAG, "overlay synced: updated=$updated, unchanged=$unchanged, skipped=$skipped")
         if (!failed) runCatching { overlayStampFile.writeText(stamp) }
     }
@@ -1091,6 +1108,11 @@ class Windows(private val context: Context) {
                             "AND ProductId IN (SELECT _XapID FROM Xap WHERE ApplicationPlatformVersion = 1793)",
                     )
                     Log.i("W10M", "Enabled Start-tile Fast App Resume for $resumeCount WP 7.1 task(s)")
+                }
+                runCatching {
+                    val devCount = db.rawQuery("SELECT COUNT(*) FROM Package WHERE IsDevelopmentMode = 1", null)
+                        .use { c -> if (c.moveToFirst()) c.getInt(0) else -1 }
+                    Log.i(Session.TAG, "StateRepository dev packages: $devCount")
                 }
             }
         } catch (e: Exception) {

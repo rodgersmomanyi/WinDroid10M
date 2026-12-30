@@ -54,7 +54,7 @@ jobs:
       - name: Kernel (WinDroid10M)
         run: JOBS=$(nproc) kernel/scripts/build.sh
 
-      - name: Native W10M WebApp Bridge & 13 Start-Screen Tiles
+      - name: Native W10M WebApp Bridge & 5 Core Start-Screen Tiles
         run: |
           LLVM_BIN="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin" python3 apps/webapp/build_webapp.py
           python3 apps/webapp/generate_overlay.py --exe work/webapp/webapp.exe --out app/overlay/Programs/W10M

@@ -11,14 +11,14 @@ import generate_overlay  # noqa: E402
 
 
 class GenerateOverlayTest(unittest.TestCase):
-    def test_generates_all_13_packages_and_template(self):
+    def test_generates_all_5_core_packages_and_template(self):
         with tempfile.TemporaryDirectory() as tmp:
             dummy_exe = os.path.join(tmp, "webapp.exe")
             with open(dummy_exe, "wb") as f:
                 f.write(b"MZ" + b"\x00" * 64)
             out_dir = os.path.join(tmp, "overlay")
             count = generate_overlay.generate(dummy_exe, out_dir)
-            self.assertEqual(count, 13)
+            self.assertEqual(count, 5)
             self.assertTrue(os.path.isfile(os.path.join(out_dir, "webapp_template.exe")))
 
             seen_products = set()

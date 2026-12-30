@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""generate_overlay.py: generates 13 native W10M UWP Start-screen bridge packages under
-app/overlay/Programs/W10M/ plus webapp_template.exe for on-device custom WebApp tile pinning."""
+"""generate_overlay.py: generates 5 core native W10M UWP Start-screen bridge packages under
+app/overlay/Programs/W10M/ plus webapp_template.exe for on-device custom WebApp tile pinning.
+Keeping the preinstalled count lean preserves W10M's DeveloperMode package slots for native apps
+like Gecko 155 and Live Store; all 21+ WebApps remain 1-tap pinnable from Quick Dock / App Store+."""
 import argparse
 import os
 import shutil
@@ -65,130 +67,6 @@ PACKAGES = [
             ["line", 54, 18, 54, 66, 9],
             ["ring", 41, 66, 13, 8],
             ["line", 54, 20, 74, 34, 8],
-        ],
-    },
-    {
-        "name": "W10M.Instagram",
-        "id": "instagram",
-        "verb": "webapp",
-        "url": "https://www.instagram.com/",
-        "version": "1.0.0",
-        "product": "8e4a1f01-7b3c-4d2e-9a10-100000000004",
-        "title": ["Instagram", "Instagram"],
-        "about": ["Photos and Reels in WinDroid10M Chromium", "在 WinDroid10M Chromium 中使用 Instagram"],
-        "icon": [
-            ["box", 18, 18, 64, 64, 16, "line", 6],
-            ["ring", 50, 50, 15, 6],
-            ["dot", 68, 32, 4],
-        ],
-    },
-    {
-        "name": "W10M.WhatsApp",
-        "id": "whatsapp",
-        "verb": "webapp",
-        "url": "https://web.whatsapp.com/",
-        "version": "1.0.0",
-        "product": "8e4a1f01-7b3c-4d2e-9a10-100000000005",
-        "title": ["WhatsApp", "WhatsApp"],
-        "about": ["WhatsApp Web in WinDroid10M Chromium", "在 WinDroid10M Chromium 中使用 WhatsApp 网页版"],
-        "icon": [
-            ["ring", 50, 48, 30, 6],
-            ["poly", [28, 68, 22, 84, 40, 76]],
-            ["line", 40, 42, 60, 56, 7],
-            ["dot", 40, 42, 5],
-            ["dot", 60, 56, 5],
-        ],
-    },
-    {
-        "name": "W10M.X",
-        "id": "x",
-        "verb": "webapp",
-        "url": "https://x.com/",
-        "version": "1.0.0",
-        "product": "8e4a1f01-7b3c-4d2e-9a10-100000000006",
-        "title": ["X", "X"],
-        "about": ["X (Twitter) in WinDroid10M Chromium", "在 WinDroid10M Chromium 中浏览 X"],
-        "icon": [
-            ["line", 24, 22, 76, 78, 9],
-            ["line", 76, 22, 24, 78, 9],
-        ],
-    },
-    {
-        "name": "W10M.Spotify",
-        "id": "spotify",
-        "verb": "webapp",
-        "url": "https://open.spotify.com/",
-        "version": "1.0.0",
-        "product": "8e4a1f01-7b3c-4d2e-9a10-100000000007",
-        "title": ["Spotify", "Spotify"],
-        "about": ["Music streaming in WinDroid10M Chromium", "在 WinDroid10M Chromium 中听 Spotify"],
-        "icon": [
-            ["ring", 50, 50, 34, 6],
-            ["line", 30, 38, 70, 42, 6],
-            ["line", 33, 52, 66, 55, 5],
-            ["line", 36, 65, 62, 68, 4],
-        ],
-    },
-    {
-        "name": "W10M.Telegram",
-        "id": "telegram",
-        "verb": "webapp",
-        "url": "https://web.telegram.org/a/",
-        "version": "1.0.0",
-        "product": "8e4a1f01-7b3c-4d2e-9a10-100000000008",
-        "title": ["Telegram", "Telegram"],
-        "about": ["Telegram Web in WinDroid10M Chromium", "在 WinDroid10M Chromium 中使用 Telegram"],
-        "icon": [
-            ["poly", [16, 48, 82, 22, 66, 78, 46, 58]],
-            ["line", 46, 58, 74, 30, 4],
-        ],
-    },
-    {
-        "name": "W10M.Reddit",
-        "id": "reddit",
-        "verb": "webapp",
-        "url": "https://www.reddit.com/",
-        "version": "1.0.0",
-        "product": "8e4a1f01-7b3c-4d2e-9a10-100000000009",
-        "title": ["Reddit", "Reddit"],
-        "about": ["Communities in WinDroid10M Chromium", "在 WinDroid10M Chromium 中浏览 Reddit"],
-        "icon": [
-            ["ring", 50, 56, 26, 6],
-            ["dot", 40, 52, 4],
-            ["dot", 60, 52, 4],
-            ["line", 50, 30, 62, 18, 5],
-            ["dot", 68, 22, 5],
-        ],
-    },
-    {
-        "name": "W10M.Facebook",
-        "id": "facebook",
-        "verb": "webapp",
-        "url": "https://m.facebook.com/",
-        "version": "1.0.0",
-        "product": "8e4a1f01-7b3c-4d2e-9a10-100000000010",
-        "title": ["Facebook", "Facebook"],
-        "about": ["Facebook in WinDroid10M Chromium", "在 WinDroid10M Chromium 中使用 Facebook"],
-        "icon": [
-            ["box", 16, 16, 68, 68, 12, "line", 6],
-            ["line", 56, 32, 56, 82, 9],
-            ["line", 44, 52, 66, 52, 8],
-            ["line", 56, 32, 68, 32, 8],
-        ],
-    },
-    {
-        "name": "W10M.Maps",
-        "id": "maps",
-        "verb": "webapp",
-        "url": "https://www.google.com/maps",
-        "version": "1.0.0",
-        "product": "8e4a1f01-7b3c-4d2e-9a10-100000000011",
-        "title": ["Maps+", "地图+"],
-        "about": ["Google Maps in WinDroid10M Chromium", "在 WinDroid10M Chromium 中使用地图"],
-        "icon": [
-            ["ring", 50, 40, 18, 6],
-            ["dot", 50, 40, 6],
-            ["poly", [34, 48, 50, 84, 66, 48]],
         ],
     },
     {

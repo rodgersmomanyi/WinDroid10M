@@ -31,6 +31,7 @@ app/overlay/Programs/W10M/W10M.Reddit/
 app/overlay/Programs/W10M/W10M.Facebook/
 app/overlay/Programs/W10M/W10M.Maps/
 app/overlay/Programs/W10M/W10M.Store/
+app/overlay/Programs/W10M/W10M.LiveStore/
 *.winmd
 *.pdb
 *.obj
