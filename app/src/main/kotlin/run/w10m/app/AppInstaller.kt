@@ -562,6 +562,7 @@ object AppInstaller {
             "0x80073cfd" -> context.getString(R.string.install_hint_compat)
             "0x80073cf0" -> context.getString(R.string.install_hint_open)
             "0x80073d06" -> context.getString(R.string.install_hint_version)
+            "0x80073d11" -> "Windows developer sideload limit reached; reboot WinDroid10M to apply the kernel limit patch."
             else -> null
         }
         return buildString {
@@ -843,6 +844,20 @@ object AppInstaller {
             val fileName = candidates[dep.lowercase(Locale.US)] ?: continue
             val f = WindowsFiles.findChildIgnoreCase(xaps, fileName) ?: continue
             if (f.isFile) result += WindowsFiles.toWindowsPath(drive, f)
+        }
+        // Also check C:\Data\Users\Public\Downloads\ for cached .NET Native 1.7 ARM frameworks.
+        val dlDir = listOf("Data", "Users", "Public", "Downloads")
+            .fold(drive as File?) { acc, n -> acc?.let { WindowsFiles.findChildIgnoreCase(it, n) } }
+        if (dlDir != null) {
+            val dlCandidates = mapOf(
+                "microsoft.net.native.framework.1.7" to "Microsoft.NET.Native.Framework.1.7.27413.0_arm.appx",
+                "microsoft.net.native.runtime.1.7" to "Microsoft.NET.Native.Runtime.1.7.25531.0_arm.appx",
+            )
+            for (dep in declared) {
+                val fileName = dlCandidates[dep.lowercase(Locale.US)] ?: continue
+                val f = WindowsFiles.findChildIgnoreCase(dlDir, fileName) ?: continue
+                if (f.isFile) result += WindowsFiles.toWindowsPath(drive, f)
+            }
         }
         return result
     }

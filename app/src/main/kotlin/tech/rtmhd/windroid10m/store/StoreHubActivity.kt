@@ -394,7 +394,7 @@ class StoreHubActivity : Activity() {
                 glyph = "🛍",
                 glyphBg = 0xFF6B21A8.toInt(),
                 title = "Live Store (One Live)",
-                subtitle = "Community W10M app store (~17 MB) · Needs .NET Native 1.7 ARM deps for native app",
+                subtitle = "Community W10M app store (~17 MB) · Auto-installs .NET Native 1.7 ARM deps",
                 actionLabel = "Install",
                 secondaryLabel = "Open Web Store",
                 onSecondary = {

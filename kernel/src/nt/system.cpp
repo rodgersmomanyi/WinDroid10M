@@ -835,6 +835,15 @@ NTSYS(NtQueryDirectoryObject) {
 NTSYS(NtQueryLicenseValue) {
     std::u16string want = upcase(read_ustr(c.arg(0)));
     PN_TRACE("    license value %s", narrow(want).c_str());
+    auto reply_dword = [&](u32 val) -> NTSTATUS {
+        if (c.arg(1)) *gp<u32>(c.arg(1)) = 4;  // REG_DWORD
+        if (c.arg(4)) *gp<u32>(c.arg(4)) = 4;
+        if (c.arg32(3) < 4) return st::BUFFER_TOO_SMALL;
+        if (c.arg(2)) memcpy(gp<u8>(c.arg(2)), &val, 4);
+        return st::SUCCESS;
+    };
+    if (want == u"APPXDEPLOYMENTSERVER-LICENSE-MAXSIDELOADEDPACKAGESCOUNT") return reply_dword(0xFFFFFFFFu);
+    if (want == u"APPXDEPLOYMENTSERVER-LICENSE-ALLOWALLTRUSTEDAPPS") return reply_dword(1u);
     RegistryLock lk;
     std::shared_ptr<RegNode> key;
     if (!nt_success(reg_open(u"\\REGISTRY\\MACHINE\\SYSTEM\\CurrentControlSet\\Control\\ProductOptions", false, key))) return st::OBJECT_NAME_NOT_FOUND;
