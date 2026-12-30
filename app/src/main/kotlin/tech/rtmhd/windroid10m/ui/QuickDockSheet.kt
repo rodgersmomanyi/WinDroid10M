@@ -10,6 +10,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
 import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.LinearLayout
@@ -119,6 +120,13 @@ class QuickDockSheet(
         })
 
         addView(panel, LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        setOnApplyWindowInsetsListener { _, insets ->
+            val top = insets.getInsets(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
+            val bottom = insets.getInsets(WindowInsets.Type.navigationBars()).bottom
+            val pad = dp(16)
+            panel.setPadding(pad, top + dp(10), pad, bottom + dp(14))
+            insets
+        }
         refresh(winBtn)
     }
 
@@ -126,6 +134,7 @@ class QuickDockSheet(
         val winBtn = panel.getChildAt(panel.childCount - 1) as TextView
         refresh(winBtn)
         visibility = View.VISIBLE
+        requestApplyInsets()
         alpha = 0f
         animate().alpha(1f).setDuration(140).start()
     }

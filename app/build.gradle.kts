@@ -13,10 +13,10 @@ val appVersion = providers.gradleProperty("w10m.versionName").getOrElse("0.8.0-1
 // A release has a higher one than its betas, or the app would not offer it to those who have a beta.
 val appVersionCode = providers.gradleProperty("w10m.versionCode").map(String::toInt).getOrElse(1)
 // GitHub Release hosting the matching windows.w10p image and app self-updates for this APK.
-// WindySha/WinDroid hosts windows.w10p on v0.7.7.
+// WindySha/WinDroid hosts windows.w10p on v0.7.6.
 val imageRepo = providers.gradleProperty("w10m.imageRepo").getOrElse("WindySha/WinDroid")
 val updateRepo = providers.gradleProperty("w10m.updateRepo").getOrElse("rodgersmomanyi/WinDroid10M")
-val imageTag = providers.gradleProperty("w10m.imageTag").getOrElse("v0.7.7")
+val imageTag = providers.gradleProperty("w10m.imageTag").getOrElse("v0.7.6")
 val imageAsset = providers.gradleProperty("w10m.imageAsset").getOrElse("windows.w10p")
 
 val compileSdkVer = providers.gradleProperty("w10m.compileSdk").map(String::toInt).getOrElse(36)

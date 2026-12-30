@@ -16,7 +16,7 @@
 - **Pin Any Website to W10M Start**: `WebAppTilePinner` generates a loose UWP package from `webapp_template.exe` and installs it via Developer Mode.
 - **App Store+ & Quick Dock**: Searchable 20+ WebApp catalog, Custom PWA creator, `.appx`/`.appxbundle`/`.xap`/`.msix` sideload hub, and a floating Metro Quick Dock accessible before and during Windows 10 Mobile sessions.
 - **Two-Way Clipboard Sync**: `\\.\PNTANDROID` `clip` verb + `bridge CLIP` host channel.
-- **Coexists with upstream WinDroid**: Uses `applicationId = tech.rtmhd.windroid10m` and downloads `windows.w10p` from `WindySha/WinDroid` release `v0.7.7`.
+- **Coexists with upstream WinDroid**: Uses `applicationId = tech.rtmhd.windroid10m` and downloads `windows.w10p` from `WindySha/WinDroid` release `v0.7.6`.
 
 ---
 

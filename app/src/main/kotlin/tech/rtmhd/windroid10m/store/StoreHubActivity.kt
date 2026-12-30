@@ -12,6 +12,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -128,8 +129,16 @@ class StoreHubActivity : Activity() {
         }
         scroll.addView(contentArea, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         root.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            val top = insets.getInsets(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
+            val bottom = insets.getInsets(WindowInsets.Type.navigationBars() or WindowInsets.Type.ime()).bottom
+            header.setPadding(dp(16), top + dp(12), dp(16), dp(12))
+            scroll.setPadding(0, 0, 0, bottom)
+            insets
+        }
 
         setContentView(root)
+        root.requestApplyInsets()
         renderTab()
     }
 

@@ -18,6 +18,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
@@ -201,6 +202,14 @@ class ChromiumDockOverlay(
             visibility = View.GONE
         }
         addView(fullscreenHost, LayoutParams(MATCH_PARENT, MATCH_PARENT))
+
+        setOnApplyWindowInsetsListener { _, insets ->
+            val sysTop = insets.getInsets(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
+            val navBottom = insets.getInsets(WindowInsets.Type.navigationBars() or WindowInsets.Type.ime()).bottom
+            topBar.setPadding(0, sysTop, 0, 0)
+            bottomBar.setPadding(0, 0, 0, navBottom)
+            insets
+        }
     }
 
     fun openWebApp(appId: String, overrideUrl: String = "") {
@@ -297,6 +306,7 @@ class ChromiumDockOverlay(
         bringToFront()
         applyChromeTheme()
         updateSwitcherCount()
+        requestApplyInsets()
     }
 
     private fun activeSession(): LiveSession? = activeKey?.let { sessions[it] }
@@ -370,6 +380,12 @@ class ChromiumDockOverlay(
         val isBrowser = active?.spec?.isBrowser ?: true
         val accent = active?.spec?.accentColor ?: colors.accent
         progressBar.progressDrawable.setTint(colors.accent or (0xFF shl 24))
+        val stripColor = if (isBrowser) {
+            if (active?.incognito == true) 0xFF1F2937.toInt() else 0xFF141414.toInt()
+        } else {
+            accent or (0xFF shl 24)
+        }
+        topBar.setBackgroundColor(stripColor)
         appStrip.setBackgroundColor(accent or (0xFF shl 24))
         browserStrip.setBackgroundColor(if (active?.incognito == true) 0xFF1F2937.toInt() else 0xFF141414.toInt())
         appStrip.visibility = if (isBrowser) View.GONE else View.VISIBLE
