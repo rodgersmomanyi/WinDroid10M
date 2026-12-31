@@ -1864,6 +1864,23 @@ static void mount_all() {
             }
         }
     }
+    // 6. Ensure Wcmsvc auto-starts and NlaSvc uses passive NCSI (zero extra svchost processes)
+    //    so BackgroundDownloader (Live Store / Store), WinHTTP, and WebViews see Internet connectivity.
+    if (RegNode* wcm = reg_child(services, u"Wcmsvc")) {
+        if (const RegValue* v = reg_value(*wcm, u"Start"); v && v->data.size() == 4 && (v->data[0] == 3 || v->data[0] == 4)) {
+            set_dword(*wcm, u"Start", 2);
+        }
+    }
+    if (RegNode* nla = reg_child(services, u"NlaSvc")) {
+        RegNode& internet = ensure(ensure(*nla, u"Parameters", false), u"Internet", false);
+        set_dword(internet, u"EnableActiveProbing", 0);
+        set_dword(internet, u"PassivePollPeriod", 2);
+    }
+    if (RegNode* bits = reg_child(services, u"BITS")) {
+        if (const RegValue* v = reg_value(*bits, u"Start"); v && v->data.size() == 4 && v->data[0] == 4) {
+            set_dword(*bits, u"Start", 3);
+        }
+    }
 }
 
 // Whether two keys and all in them are the same. What differs is logged.
