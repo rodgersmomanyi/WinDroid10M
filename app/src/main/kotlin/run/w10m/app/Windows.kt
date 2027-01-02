@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.os.StatFs
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.provider.Settings
@@ -121,6 +122,16 @@ class Windows(private val context: Context) {
     var autoCompileAot: Boolean
         get() = choices.getBoolean("auto_compile_aot", false)
         set(on) = choices.edit().putBoolean("auto_compile_aot", on).apply()
+
+    /** Automatically AOT-compile installed 32-bit apps (e.g. Venetium, Gecko) + 25 core DLLs in the background (~1 GB). */
+    var autoCompileAppsAot: Boolean
+        get() = choices.getBoolean("auto_compile_apps_aot", true)
+        set(on) = choices.edit().putBoolean("auto_compile_apps_aot", on).apply()
+
+    /** Require at least 3 GiB free before launching lightweight app-only AOT pre-compilation. */
+    fun hasSpaceForAppAot(): Boolean = runCatching {
+        StatFs(files.path).availableBytes >= 3L * 1024L * 1024L * 1024L
+    }.getOrDefault(false)
 
     /** Resolved refresh rate for Windows and Android's Surface, clamped to a safe range. */
     fun effectiveRefreshRate(displayMaxHz: Int): Int {
@@ -818,23 +829,28 @@ class Windows(private val context: Context) {
      */
     fun precompileAot(
         force: Boolean = false,
+        targetOverride: String? = null,
         started: (Process) -> Unit,
         skipped: () -> Boolean = { false },
         progress: (done: Float?, detail: String?, counter: String?) -> Unit,
     ) {
         syncOverlay()
-        if (!force && !autoCompileAot) return
+        if (targetOverride == null && !force && !autoCompileAot) return
+        if (targetOverride == "apps" && !hasSpaceForAppAot()) {
+            Log.w(Session.TAG, "skipping apps AOT: less than 3 GiB free")
+            return
+        }
         if (skipped()) return
         val kernel = File(libraries, "libpocketnt.so")
         val imageMarker = File(files, ".w10m-image")
         if (!kernel.isFile || !imageMarker.isFile || !File(drive, "Windows/SysArm32").isDirectory) return
 
         var showedUi = false
-        if (force) {
+        if (force || targetOverride != null) {
             showedUi = true
             progress(null, context.getString(R.string.compiling_preparing), null)
         }
-        val target = if (force) "force" else "all"
+        val target = targetOverride ?: if (force) "force" else "all"
         val cmd = listOf(kernel.path, "--root", drive.path, "--aot", target)
         val process = ProcessBuilder(cmd)
             .directory(context.filesDir)
@@ -900,13 +916,24 @@ class Windows(private val context: Context) {
         }
     }
 
-    /** Starts a low-priority background incremental AOT pass (`--aot bg`, 2 threads) for newly installed 32-bit apps. */
-    fun startBackgroundAot(): Process? {
+    /** Starts a low-priority background incremental AOT pass (`--aot bg`, 2 threads) for all 32-bit files. */
+    fun startBackgroundAot(): Process? = startBackgroundAotTarget("bg")
+
+    /** Starts a lightweight low-priority background AOT pass (`--aot apps-bg`, 2 threads) for installed 32-bit apps + 25 core DLLs. */
+    fun startBackgroundAppsAot(): Process? {
+        if (!hasSpaceForAppAot()) {
+            Log.w(Session.TAG, "skipping background apps AOT: less than 3 GiB free")
+            return null
+        }
+        return startBackgroundAotTarget("apps-bg")
+    }
+
+    private fun startBackgroundAotTarget(target: String): Process? {
         val kernel = File(libraries, "libpocketnt.so")
         val imageMarker = File(files, ".w10m-image")
         if (!kernel.isFile || !imageMarker.isFile || !File(drive, "Windows/SysArm32").isDirectory) return null
         return runCatching {
-            ProcessBuilder(listOf(kernel.path, "--root", drive.path, "--aot", "bg"))
+            ProcessBuilder(listOf(kernel.path, "--root", drive.path, "--aot", target))
                 .directory(context.filesDir)
                 .redirectError(aotBgLog)
                 .redirectOutput(ProcessBuilder.Redirect.to(File("/dev/null")))

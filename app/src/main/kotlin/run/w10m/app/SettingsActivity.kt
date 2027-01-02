@@ -100,6 +100,7 @@ class SettingsActivity : Activity() {
     private lateinit var refreshValue: TextView
     private lateinit var resolutionValue: TextView
     private lateinit var aotSummary: TextView
+    private lateinit var aotAppsButton: Button
     private lateinit var aotButton: Button
 
     // Android apps
@@ -527,6 +528,7 @@ class SettingsActivity : Activity() {
         refreshValue = look.text(13f, look.soft)
         resolutionValue = look.text(13f, look.soft)
         aotSummary = look.text(13f, look.soft)
+        aotAppsButton = look.button(R.string.aot_optimize_apps) { askOptimizeAppsAot() }
         aotButton = look.button(R.string.aot_precompile) { askRebuildAot() }
         return page(Page.SYSTEM, systemBusy) {
             heading(R.string.channel, first = true)
@@ -567,12 +569,18 @@ class SettingsActivity : Activity() {
                 }
             }
             heading(R.string.settings_performance)
+            toggle(R.string.aot_auto_apps, R.string.aot_auto_apps_about, session.windows.autoCompileAppsAot) { session.windows.autoCompileAppsAot = it }
+            addView(look.text().apply {
+                setText(R.string.aot_optimize_apps)
+                know(R.string.aot_optimize_apps, this)
+            }, look.full(16))
+            addView(aotSummary, look.full(4))
+            addView(aotAppsButton, look.own(10))
             toggle(R.string.aot_auto_compile, R.string.aot_auto_compile_about, session.windows.autoCompileAot) { session.windows.autoCompileAot = it }
             addView(look.text().apply {
                 setText(R.string.aot_precompile)
                 know(R.string.aot_precompile, this)
             }, look.full(16))
-            addView(aotSummary, look.full(4))
             addView(aotButton, look.own(10))
             toggle(R.string.verbose_log, R.string.verbose_log_about, session.windows.verboseLog) { session.windows.verboseLog = it }
             if (Motor.exists(this@SettingsActivity)) {
@@ -917,8 +925,20 @@ class SettingsActivity : Activity() {
         } else {
             getString(R.string.aot_summary_empty)
         }
-        aotButton.isEnabled = session.windows.isImageInstalled() && session.state !is Session.State.Unpacking
+        val canRunAot = session.windows.isImageInstalled() && session.state !is Session.State.Unpacking
+        aotAppsButton.isEnabled = canRunAot
+        aotButton.isEnabled = canRunAot
     }
+
+    private fun askOptimizeAppsAot() = Ask(
+        this,
+        getString(R.string.aot_optimize_apps_title),
+        getString(R.string.aot_optimize_apps_message),
+        R.string.aot_confirm_action,
+    ) {
+        session.optimizeAppsAot()
+        openWindows()
+    }.show()
 
     private fun askRebuildAot() = Ask(
         this,

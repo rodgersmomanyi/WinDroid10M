@@ -945,7 +945,7 @@ void collect_pe_seeds(const u8* mem, u64 base, const ImageInfo& img, const std::
         std::memcpy(&pdata_rva, dirs + 3 * 8, 4);
         std::memcpy(&pdata_sz, dirs + 3 * 8 + 4, 4);
         if (pdata_rva && pdata_sz >= 8 && u64{pdata_rva} + pdata_sz <= img.size_of_image) {
-            const u32 count = std::min<u32>(pdata_sz / 8, 200000);
+            const u32 count = std::min<u32>(pdata_sz / 8, 1000000);
             for (u32 i = 0; i < count; ++i) {
                 u32 begin_rva = 0;
                 std::memcpy(&begin_rva, mem + pdata_rva + i * 8, 4);
@@ -1198,7 +1198,8 @@ int aot_precompile_cli(const std::string& root, const std::string& target) {
     aot_set_abi_hash(abi_hash);
 
     const bool force = (target == "force");
-    const bool background = (target == "bg");
+    const bool background = (target == "bg" || target == "apps-bg");
+    const bool apps_mode = (target == "apps" || target == "apps-bg");
     // What an --aot that was stopped has left (new.*). Not while Windows runs: its programs save their code in such files too.
     if (DIR* d = background ? nullptr : opendir(aot_dir_path.c_str())) {
         while (dirent* e = readdir(d)) {
@@ -1210,7 +1211,7 @@ int aot_precompile_cli(const std::string& root, const std::string& target) {
     }
 
     auto prune_stale_abi = [&]() {
-        if (target != "all" && target != "force" && target != "bg" && target != "system") return;
+        if (target != "all" && target != "force" && target != "bg" && target != "system" && !apps_mode) return;
         DIR* d = opendir(aot_dir_path.c_str());
         if (!d) return;
         size_t pruned = 0;
@@ -1247,7 +1248,7 @@ int aot_precompile_cli(const std::string& root, const std::string& target) {
         collect_arm32_recursive(root + "/Programs", root, 0, abi_hash, force, skipped, todo);
         collect_arm32_recursive(root + "/WPSystem", root, 0, abi_hash, force, skipped, todo);
         collect_arm32_recursive(root + "/AppInstall", root, 0, abi_hash, force, skipped, todo);
-    } else if (target == "system") {
+    } else if (target == "system" || apps_mode) {
         std::vector<std::u16string> raw;
         static constexpr const char* kCoreDlls[] = {
             "ntdll.dll", "kernelbase.dll", "kernel32.dll", "ucrtbase.dll", "msvcrt.dll",
@@ -1259,7 +1260,22 @@ int aot_precompile_cli(const std::string& root, const std::string& target) {
         for (const char* name : kCoreDlls) raw.push_back(u"\\??\\C:\\Windows\\SysArm32\\" + widen(name));
         for (const auto& t : raw) {
             ResolvedPath rp;
-            if (nt_success(resolve_nt_path(t, rp)) && rp.exists) todo.push_back(t);
+            if (!nt_success(resolve_nt_path(t, rp)) || !rp.exists) continue;
+            if (apps_mode) {
+                int fd = ::open(rp.host.c_str(), O_RDONLY | O_CLOEXEC);
+                if (fd >= 0) {
+                    ImageInfo info{};
+                    const bool ok = nt_success(read_image_info(fd, info)) && info.arm32 && !info.il_only;
+                    const bool fresh = ok && is_aot_fresh_fast(rp.host, fd, info.size_of_image, abi_hash);
+                    ::close(fd);
+                    if (!ok) continue;
+                    if (fresh) {
+                        ++skipped;
+                        continue;
+                    }
+                }
+            }
+            todo.push_back(t);
         }
         if (access((root + "/Data/PROGRAMS").c_str(), F_OK) == 0) {
             collect_arm32_recursive(root + "/Data/PROGRAMS", root, -1, abi_hash, false, skipped, todo);
@@ -1268,6 +1284,9 @@ int aot_precompile_cli(const std::string& root, const std::string& target) {
         }
         collect_arm32_recursive(root + "/Programs", root, 0, abi_hash, false, skipped, todo);
         collect_arm32_recursive(root + "/WPSystem", root, 0, abi_hash, false, skipped, todo);
+        if (apps_mode) {
+            collect_arm32_recursive(root + "/AppInstall", root, 0, abi_hash, false, skipped, todo);
+        }
     } else {
         std::u16string p = widen(target);
         if (p.size() > 2 && p[1] == u':') todo.push_back(u"\\??\\" + p);

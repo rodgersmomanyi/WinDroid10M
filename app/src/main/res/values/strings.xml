@@ -68,7 +68,12 @@
     <string name="show_fps">Show live FPS overlay</string>
     <string name="show_fps_about">Displays live frame rate in the top-left corner</string>
     <string name="settings_performance">Performance</string>
-    <string name="aot_auto_compile">Auto-compile new or changed 32-bit libraries &amp; apps</string>
+    <string name="aot_auto_apps">Auto-optimize installed 32-bit apps (AOT)</string>
+    <string name="aot_auto_apps_about">Pre-compiles newly installed 32-bit apps like Venetium in the background (~1 GB) for faster startup</string>
+    <string name="aot_optimize_apps">Optimize 32-bit apps now</string>
+    <string name="aot_optimize_apps_title">Optimize installed 32-bit apps?</string>
+    <string name="aot_optimize_apps_message">Windows will restart and incrementally pre-compile installed 32-bit apps (including Venetium) plus 25 core system libraries. Takes ~1–3 minutes and ~1 GB of storage; existing cached libraries are kept.</string>
+    <string name="aot_auto_compile">Auto-compile all 32-bit system libraries &amp; apps</string>
     <string name="aot_auto_compile_about">32-bit apps start faster. The first time takes several minutes and up to 15 GB of storage</string>
     <string name="aot_precompile">Pre-compile 32-bit libraries (AOT)</string>
     <string name="aot_summary_cached">%1$d libraries cached (%2$s)</string>

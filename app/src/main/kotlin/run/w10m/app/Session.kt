@@ -126,6 +126,8 @@ class Session private constructor(private val context: Context) : Link.Listener 
     private var lastAppInstallStamp: String? = null
     private var appInstallPendingSince: Long = 0L
     @Volatile private var forceAotRebuild = false
+    @Volatile private var forceAppsAot = false
+    @Volatile private var initialAppsAotDone = false
     /** Ends the processes of the last Windows. The next one waits for it, or its own would be ended as well. */
     private var ending: Thread? = null
     /** When Windows restarted by itself. */
@@ -402,11 +404,14 @@ class Session private constructor(private val context: Context) : Link.Listener 
                 }
                 if (round != mine) return@Thread
                 val forceFullAot = forceAotRebuild
+                val runAppsAot = forceAppsAot
                 forceAotRebuild = false
+                forceAppsAot = false
                 aotSkipped = false
                 try {
                     windows.precompileAot(
                         force = forceFullAot,
+                        targetOverride = if (runAppsAot && !forceFullAot) "apps" else null,
                         started = { p ->
                             aotProcess = p
                             if (aotSkipped) {
@@ -500,14 +505,20 @@ class Session private constructor(private val context: Context) : Link.Listener 
     }
 
     private fun checkBackgroundAppCompile(mine: Int) {
-        if (!windows.autoCompileAot) return
+        val wantFull = windows.autoCompileAot
+        val wantApps = windows.autoCompileAppsAot
+        if (!wantFull && !wantApps) return
         val current = windows.appInstallStamp()
         val prev = lastAppInstallStamp
+        val now = SystemClock.uptimeMillis()
         if (prev == null) {
             lastAppInstallStamp = current
+            if (wantApps && !initialAppsAotDone) {
+                initialAppsAotDone = true
+                appInstallPendingSince = now
+            }
             return
         }
-        val now = SystemClock.uptimeMillis()
         if (current != prev) {
             lastAppInstallStamp = current
             appInstallPendingSince = now
@@ -518,7 +529,7 @@ class Session private constructor(private val context: Context) : Link.Listener 
         appInstallPendingSince = 0L
         Thread({
             if (round != mine) return@Thread
-            val p = windows.startBackgroundAot() ?: return@Thread
+            val p = (if (wantFull) windows.startBackgroundAot() else windows.startBackgroundAppsAot()) ?: return@Thread
             bgAotProcess = p
             val code = runCatching { p.waitFor() }.getOrDefault(-1)
             Log.i(TAG, "background AOT pass finished with code $code")
@@ -581,6 +592,14 @@ class Session private constructor(private val context: Context) : Link.Listener 
         whenOff {
             windows.clearAotCache()
             forceAotRebuild = true
+            start()
+        }
+    }
+
+    /** Stops Windows (if running) and runs an incremental 8-thread AOT pass for installed 32-bit apps + 25 core DLLs. */
+    fun optimizeAppsAot() {
+        whenOff {
+            forceAppsAot = true
             start()
         }
     }
