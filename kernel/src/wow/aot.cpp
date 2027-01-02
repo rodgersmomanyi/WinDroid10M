@@ -993,6 +993,7 @@ void collect_pe_seeds(const u8* mem, u64 base, const ImageInfo& img, const std::
 }
 
 std::mutex g_cli_io_mu;
+std::mutex g_large_mod_mu;  // serialize >= 8 MiB modules so phones don't swap-thrash
 
 bool precompile_one(const std::u16string& nt_path, OfflineMemory& mem_cb, Dynarmic::A32::Jit& jit,
                     std::atomic<size_t>& done_counter, size_t total, bool force) {
@@ -1002,6 +1003,11 @@ bool precompile_one(const std::u16string& nt_path, OfflineMemory& mem_cb, Dynarm
 
     const auto slash0 = sec->host_path.find_last_of('/');
     const char* name = slash0 == std::string::npos ? sec->host_path.c_str() : sec->host_path.c_str() + slash0 + 1;
+
+    // Serialize giant ARM32 modules (>= 8 MiB image) before allocating img_bytes / visited / all_fresh
+    // so multiple huge DLLs (venetium_engine.dll, xul.dll, msoimm.dll) never exhaust device RAM at once.
+    std::unique_lock<std::mutex> large_lk(g_large_mod_mu, std::defer_lock);
+    if (sec->img.size_of_image >= (8u << 20)) large_lk.lock();
 
     u64 base = 0;
     std::vector<u8> img_bytes;
@@ -1076,14 +1082,19 @@ bool precompile_one(const std::u16string& nt_path, OfflineMemory& mem_cb, Dynarm
         const u64 loc = (1ull << 32) | (pc & ~1u);
         if (visited.insert(loc).second) q.push_back(loc);
     }
+    std::vector<u32>().swap(seeds);
 
-    // Unlimited reachable-block compilation: flush scratch code cache whenever it nears 18 MiB while keeping all blocks.
+    // Flush scratch code cache whenever it nears 18 MiB; stop once module caps are reached so we don't
+    // waste CPU/RAM translating blocks that merge_and_save_aot_file will discard.
     std::vector<Dynarmic::A32::AotBlock> all_fresh;
+    size_t fresh_code_bytes = 0;
     while (!q.empty()) {
         if (jit.Done().bytes >= (18u << 20)) {
             auto part = jit.DrainRecordedAotBlocks();
+            for (const auto& b : part) fresh_code_bytes += b.code.size();
             all_fresh.insert(all_fresh.end(), std::make_move_iterator(part.begin()), std::make_move_iterator(part.end()));
             jit.ClearCacheNow();
+            if (all_fresh.size() >= kMaxModuleBlocks || fresh_code_bytes >= kMaxModuleCodeBytes) break;
         }
         const u64 loc = q.front();
         q.pop_front();
@@ -1098,9 +1109,14 @@ bool precompile_one(const std::u16string& nt_path, OfflineMemory& mem_cb, Dynarm
 
     auto tail = jit.DrainRecordedAotBlocks();
     all_fresh.insert(all_fresh.end(), std::make_move_iterator(tail.begin()), std::make_move_iterator(tail.end()));
+    jit.ClearCacheNow();
     jit.SetAotRecording(false);
     mem_cb.ranges = nullptr;
     mem_cb.img_bytes = nullptr;
+    // Free graph/image buffers before merge_and_save_aot_file sorts and writes the .aot file.
+    std::deque<u64>().swap(q);
+    std::unordered_set<u64>().swap(visited);
+    std::vector<u8>().swap(img_bytes);
 
     size_t saved_blks = 0, saved_bytes = 0;
     const bool saved = merge_and_save_aot_file(mod, jit.AotAbiHash(), std::move(all_fresh), &saved_blks, &saved_bytes, true, force);
@@ -1304,7 +1320,7 @@ int aot_precompile_cli(const std::string& root, const std::string& target) {
     }
 
     const long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
-    const size_t max_workers = background ? 2u : 8u;
+    const size_t max_workers = background ? 1u : 4u;
     const size_t workers =
         std::clamp<size_t>(ncpu > 0 ? static_cast<size_t>(ncpu) : 4, 1, std::min<size_t>(max_workers, todo.size()));
 
