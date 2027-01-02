@@ -147,26 +147,19 @@ NTSTATUS sound_ioctl(u32 code, u64 out, u32 out_len, u64& info) {
 
 bool speaker_is_on_the_drive() { return access(path_on_c(u"\\Windows\\System32\\" + std::u16string(speaker::kFile)).c_str(), F_OK) == 0; }
 
+static void announce_saved_endpoints(const std::u16string& name, bool records);
+
 // What a computer has that brings its own endpoint: a device with an interface of the class
 // DEVINTERFACE_AUDIOENDPOINTPLUGIN, and in its properties the class of the plugin, the direction, and the format it
-// starts with. Windows makes the endpoint "Speakers" from that. There is no such device for recording.
-//
-// Not before the image's apps are installed: the audio service and its processes come only when there is a device, and
-// the first start has the most processes as it is.
-void sound_init() {
+// starts with. Windows makes the endpoint "Speakers" from that. The one for recording: nt/microphone.cpp.
+void announce_endpoint_plugin(const std::u16string& id, const devices::Guid& plugin, bool records) {
     using namespace devices;
-    if (!speaker_is_on_the_drive()) return;
-    if (!apps_are_installed()) {
-        PN_INFO("[sound] no sound in this start: the image's apps are still to be installed");
-        return;
-    }
     constexpr Guid kPluginInterface = guid("9f2f7b66-65ac-4fa6-8ae4-123c78b89313");
     constexpr Guid kPluginSet = guid("12d83bd7-cf12-46be-8540-812710d3021c");
     constexpr Key kFactory = {kPluginSet, 1}, kDirection = {kPluginSet, 2};
     constexpr Key kFormat = {guid("f19f064d-082c-4e27-bc73-6882a1bb8e4c"), 0};
     constexpr Key kFriendlyName = {guid("a45c254e-df1c-4efd-8020-67d146a850e0"), 14};
     constexpr u32 kTypeBinary = 0x1003;
-    constexpr Guid kPlugin = guid("5b6c2f5e-2c1b-4e0b-9c5a-7b1d9e1f4a10");
     struct [[gnu::packed]] {  // WAVEFORMATEXTENSIBLE
         u16 tag = 0xFFFE, channels = 2;
         u32 rate = sound::kRate, bytes_per_second = sound::kRate * 4;
@@ -179,17 +172,43 @@ void sound_init() {
     const std::u16string name = u"Phone";
     std::vector<u8> chars(name.size() * 2 + 2);
     std::memcpy(chars.data(), name.data(), name.size() * 2);
-    announce(u"ROOT\\PNTSPEAKER\\0000", {}, kPluginInterface, u"",
-                   {{kFriendlyName, kTypeString, chars}, {kFactory, kTypeGuid, {kPlugin.b, kPlugin.b + 16}}, {kDirection, kTypeUint32, {0, 0, 0, 0}},
+    announce(id, {}, kPluginInterface, u"",
+                   {{kFriendlyName, kTypeString, chars}, {kFactory, kTypeGuid, {plugin.b, plugin.b + 16}}, {kDirection, kTypeUint32, {records, 0, 0, 0}},
                     {kFormat, kTypeBinary, {bytes, bytes + sizeof format}}}, true);
+    announce_saved_endpoints(name, records);
+}
 
-    // Re-announce persisted Render SWD\MMDEVAPI endpoints from the registry. AudioEndpointBuilder only calls
-    // SwDeviceCreate on first-ever creation, while MMDevices\Audio\Render\* persists across reboots; without this,
-    // PhoneAudioSes / MMDevAPI / XAudio2 fail with ERROR_NOT_FOUND (0x80070490) on subsequent sessions.
+// Not before the image's apps are installed: the audio service and its processes come only when there is a device, and
+// the first start has the most processes as it is.
+void sound_init() {
+    if (!speaker_is_on_the_drive()) return;
+    if (!apps_are_installed()) {
+        PN_INFO("[sound] no sound in this start: the image's apps are still to be installed");
+        return;
+    }
+    announce_endpoint_plugin(u"ROOT\\PNTSPEAKER\\0000", devices::guid("5b6c2f5e-2c1b-4e0b-9c5a-7b1d9e1f4a10"), false);
+    {
+        RegistryLock lk;
+        std::shared_ptr<RegNode> key;  // not there before the volume was changed for the first time
+        if (nt_success(reg_open(kVolumes, false, key))) {
+            reg_load(*key);
+            for (const RegValue& v : key->values) value_was_set(*key, v.name, v.type, v.data.data(), v.data.size());
+        }
+    }
+    PN_INFO("[sound] there is a sound device");
+}
+
+// Re-announce persisted SWD\MMDEVAPI endpoints from the registry. AudioEndpointBuilder only calls SwDeviceCreate on
+// first-ever creation, while MMDevices\Audio\{Render,Capture}\* persists across reboots; without this,
+// PhoneAudioSes / MMDevAPI / XAudio2 fail with ERROR_NOT_FOUND (0x80070490) on subsequent sessions.
+static void announce_saved_endpoints(const std::u16string& name, bool records) {
+    using namespace devices;
     // announce() leaves owner == 0, so if AudioEndpointBuilder later calls SwDeviceCreate for the same id,
     // devices::create() and register_interface() adopt and update the existing objects without collision.
     // GUIDs/PIDs below are standard Windows SDK (mmdeviceapi.h / devpkey.h) keys, verified in AudioEndpointBuilder.dll.
     constexpr Guid kAudioRenderInterface = guid("e6327cad-dcec-4949-ae8a-991e976a79d2");  // DEVINTERFACE_AUDIO_RENDER
+    constexpr Guid kAudioCaptureInterface = guid("2eef81be-33fa-4800-9670-1cd474972c3f");  // DEVINTERFACE_AUDIO_CAPTURE
+    constexpr Key kFriendlyName = {guid("a45c254e-df1c-4efd-8020-67d146a850e0"), 14};      // DEVPKEY_Device_FriendlyName
     constexpr Key kDeviceDesc = {guid("a45c254e-df1c-4efd-8020-67d146a850e0"), 2};        // DEVPKEY_Device_DeviceDesc
     constexpr Key kIfFriendlyName = {guid("026e516e-b814-414b-83cd-856d6fef4822"), 2};    // DEVPKEY_DeviceInterface_FriendlyName
     constexpr Key kEndpointId = {guid("9c119480-ddc2-4954-a150-5bd240d454ad"), 0};        // PKEY_AudioEndpoint_Id
@@ -210,17 +229,18 @@ void sound_init() {
         return s;
     };
     const std::vector<u8> dev_true = {0xFF};
-    struct SavedRender {
+    struct SavedEndpoint {
         std::u16string dev_id, ep_id, desc, adapter, icon;
         u32 form_factor = 1;
     };
-    std::vector<SavedRender> saved_renders;
+    std::vector<SavedEndpoint> saved;
     {
         RegistryLock lk;
-        std::shared_ptr<RegNode> render;
-        if (nt_success(reg_open(u"\\REGISTRY\\MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio\\Render", false, render))) {
-            reg_load(*render);
-            for (const auto& k : render->kids) {
+        std::shared_ptr<RegNode> all;
+        const std::u16string key = u"\\REGISTRY\\MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio\\";
+        if (nt_success(reg_open(key + (records ? u"Capture" : u"Render"), false, all))) {
+            reg_load(*all);
+            for (const auto& k : all->kids) {
                 if (k->deleted) continue;
                 reg_load(*k);
                 if (const RegValue* ds = reg_value(*k, u"DeviceState"); ds && ds->type == reg::REG_DWORD && ds->data.size() >= 4) {
@@ -233,22 +253,22 @@ void sound_init() {
                 reg_load(*props);
                 const std::u16string dev_id = read_reg_str(reg_value(*props, u"{9c119480-ddc2-4954-a150-5bd240d454ad},2"));
                 if (dev_id.empty() || upcase(dev_id).find(u"SWD\\MMDEVAPI\\") != 0) continue;
-                SavedRender r;
+                SavedEndpoint r;
                 r.dev_id = dev_id;
                 r.ep_id = dev_id.substr(std::size(u"SWD\\MMDEVAPI\\") - 1);
                 r.desc = read_reg_str(reg_value(*props, u"{a45c254e-df1c-4efd-8020-67d146a850e0},2"));
-                if (r.desc.empty()) r.desc = u"Speakers";
+                if (r.desc.empty()) r.desc = records ? u"Microphone" : u"Speakers";
                 r.adapter = read_reg_str(reg_value(*props, u"{b3f8fa53-0004-438e-9003-51a46e139bfc},6"));
                 if (r.adapter.empty()) r.adapter = name;
                 r.icon = read_reg_str(reg_value(*props, u"{259abffc-50a7-47ce-af08-68c9a7d73366},12"));
                 if (r.icon.empty()) r.icon = u"%windir%\\system32\\mmres.dll,-3010";
                 if (const RegValue* ff = reg_value(*props, u"{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},0"); ff && ff->data.size() >= 4)
                     std::memcpy(&r.form_factor, ff->data.data(), 4);
-                saved_renders.push_back(std::move(r));
+                saved.push_back(std::move(r));
             }
         }
     }
-    for (const SavedRender& r : saved_renders) {
+    for (const SavedEndpoint& r : saved) {
         const std::vector<u8> r_name = str_bytes(r.desc + u" (" + r.adapter + u")");
         const std::vector<u8> r_desc = str_bytes(r.desc);
         const std::vector<u8> r_ep = str_bytes(r.ep_id);
@@ -260,22 +280,13 @@ void sound_init() {
                   {kIconPath, kTypeString, r_icon}, {kInLocalMachine, kTypeBoolean, dev_true},
                   {kGenericDriverInstalled, kTypeBoolean, dev_true}, {kFormFactor, kTypeUint32, r_ff},
                   {kEndpointId, kTypeString, r_ep}},
-                 kAudioRenderInterface, u"",
+                 records ? kAudioCaptureInterface : kAudioRenderInterface, u"",
                  {{kFriendlyName, kTypeString, r_name}, {kIfFriendlyName, kTypeString, r_name},
                   {kDeviceDesc, kTypeString, r_desc}, {kIconPath, kTypeString, r_icon},
                   {kInLocalMachine, kTypeBoolean, dev_true}, {kGenericDriverInstalled, kTypeBoolean, dev_true},
                   {kFormFactor, kTypeUint32, r_ff}, {kEndpointId, kTypeString, r_ep}},
                  false);
     }
-    {
-        RegistryLock lk;
-        std::shared_ptr<RegNode> key;  // not there before the volume was changed for the first time
-        if (nt_success(reg_open(kVolumes, false, key))) {
-            reg_load(*key);
-            for (const RegValue& v : key->values) value_was_set(*key, v.name, v.type, v.data.data(), v.data.size());
-        }
-    }
-    PN_INFO("[sound] there is a sound device");
 }
 
 }  // namespace pn

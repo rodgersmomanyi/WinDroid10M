@@ -30,7 +30,7 @@ std::condition_variable& wait_cv() {
 
 static std::vector<ObjectWakeup*> g_wakeups;  // guarded by wait_mutex()
 
-ObjectWakeup::ObjectWakeup(std::atomic<u32>* s) : seq(s) {
+ObjectWakeup::ObjectWakeup(std::atomic<u32>* s, std::atomic<u32>* w) : seq(s), waiters(w) {
     std::lock_guard lk(wait_mutex());
     g_wakeups.push_back(this);
 }
@@ -79,15 +79,16 @@ static void wake(Waiter& w) {
 
 static void bump_wakeups() {
     for (ObjectWakeup* w : g_wakeups) {
-        w->seq->fetch_add(1);
-        syscall(SYS_futex, reinterpret_cast<u32*>(w->seq), FUTEX_WAKE, 0x7FFFFFFF, nullptr, nullptr, 0);
+        w->seq->fetch_add(1, std::memory_order_seq_cst);
+        if (!w->waiters || w->waiters->load(std::memory_order_seq_cst) != 0)
+            syscall(SYS_futex, reinterpret_cast<u32*>(w->seq), FUTEX_WAKE, 0x7FFFFFFF, nullptr, nullptr, 0);
     }
 }
 
 void wake_waiters() {
     for (Waiter* w = g_waiters; w; w = w->next) wake(*w);
     wait_cv().notify_all();
-    async_cv().notify_all();
+    async_cv().notify_one();
     bump_wakeups();
     ke::mail_self();
 }
@@ -100,8 +101,20 @@ void wake_shared() {
             for (auto& x : *w->objects) shared |= x->shared();
         if (shared) wake(*w);
     }
-    wait_cv().notify_all();
-    if (async_shared()) async_cv().notify_all();
+    if (async_shared()) async_cv().notify_one();
+    bump_wakeups();
+}
+
+void wake_shared_ports() {
+    for (Waiter* w = g_waiters; w; w = w->next) {
+        if (w->woken || !w->objects) continue;
+        for (auto& x : *w->objects)
+            if (x->type == ObjType::Port) {
+                wake(*w);
+                break;
+            }
+    }
+    if (async_port()) async_cv().notify_one();
     bump_wakeups();
 }
 
@@ -114,7 +127,7 @@ void wake_object(Object& o) {
                 break;
             }
     }
-    if (o.watched || o.cell) async_cv().notify_all();
+    if (o.watched || (o.cell && async_watches_cell(o.cell))) async_cv().notify_one();
     bump_wakeups();
 }
 

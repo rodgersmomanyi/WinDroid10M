@@ -39,6 +39,11 @@
     <string name="compiling_hint">正在将 32 位系统库和应用预编译为 ARM64 以加速启动。可以离开应用，编译会在后台继续。</string>
     <string name="compiling_preparing">正在准备 AOT 编译器…</string>
     <string name="compiling_done">优化完成，正在启动 Windows…</string>
+    <string name="aot_skip">跳过</string>
+    <string name="aot_skip_title">跳过编译系统库？</string>
+    <string name="aot_skip_message">如果跳过预编译，32 位应用将使用 JIT 而不是 AOT 运行，并且自动编译开关（含启动时及新安装应用的后台编译）也会关闭。\n\n你随时可以在“设置”中重新开启或手动编译 32 位系统库。</string>
+    <string name="aot_skip_yes">是，跳过</string>
+    <string name="aot_skip_no">否，继续编译</string>
     <string name="setting_up">Windows 正在进行首次设置</string>
     <string name="setting_up_hint">请不要在这时结束应用。需要几分钟，只有这一次。</string>
     <string name="starting">正在启动 Windows</string>
@@ -70,10 +75,16 @@
     <string name="aot_confirm_title">重新预编译 32 位系统库？</string>
     <string name="aot_confirm_message">将重启 Windows、清空现有缓存并从头重新编译所有 32 位 DLL/EXE 文件。需要几分钟和最多 15 GB 存储空间。</string>
     <string name="aot_confirm_action">立即编译</string>
+    <string name="sensors">传感器</string>
+    <string name="share_sensors">与 Windows 共享手机传感器</string>
+    <string name="share_sensors_about">Windows 在前台并获得焦点时，应用可按需读取运动、方向、光线、气压和距离传感器。开启后需重启 Windows。关闭后立即停止共享。</string>
     <string name="verbose_log">详细内核日志</string>
     <string name="verbose_log_about">输出详细日志（会降低性能，下次启动时生效）</string>
     <string name="turn_off">关机</string>
     <string name="turn_off_title">关闭 Windows？</string>
+    <string name="restart">重启</string>
+    <string name="restart_title">重启 Windows？</string>
+    <string name="restart_confirm">请先保存工作。Windows 将关机后重新启动，这可能需要一点时间。</string>
     <string name="turn_on">启动 Windows</string>
     <string name="off">Windows 已关机</string>
     <string name="off_hint">文件和设置都已保存。</string>
@@ -103,6 +114,8 @@
     <string name="limit_despite_how">Windows 会自己控制进程数：后台的应用会更早被关闭，打开的应用多了以后，有的可能打不开。</string>
     <string name="camera_blocked">没有相机权限</string>
     <string name="camera_blocked_how">相机权限被拒绝过两次，Android 不会再询问。要在 Windows 里使用相机，请在接下来的页面打开“权限”并允许使用相机，然后回来重试。</string>
+    <string name="microphone_blocked">没有麦克风权限</string>
+    <string name="microphone_blocked_how">麦克风权限被拒绝过两次，Android 不会再询问。在 Windows 里录的视频和录音都没有声音。要录下声音，请在接下来的页面打开“权限”并允许使用麦克风，然后回来重试。</string>
     <string name="camera_blocked_open">打开设置</string>
     <string name="wifi_title">Wi-Fi 网络的名称</string>
     <string name="wifi_why">Android 只把 Wi-Fi 名称交给有“精确位置”权限的应用。允许后，Windows 会显示当前网络和附近网络的名称。本应用不把这个权限用于别的用途，也不会把热点的地址交给 Windows。\n\n不允许也能正常上网，只是网络名称显示为“Wi-Fi”。</string>
@@ -114,22 +127,45 @@
     <string name="closing_hint">正在保存数据，最多需要 40&#160;秒。</string>
     <string name="closing_then">正在保存数据，最多 40&#160;秒，然后开始更新镜像。</string>
     <string name="sound_later">Windows 的应用已装好。下次启动 Windows 后才有声音。</string>
-    <string name="sound_android_is_silent">Android 的媒体音量为 0，听不到 Windows 的声音</string>
     <string name="sound_another_app_plays">其他应用或通话正在使用声音</string>
     <string name="sound_no_stream">Android 没有提供声音输出</string>
 
     <!-- Settings & Menu -->
     <string name="menu">菜单</string>
     <string name="settings_version">WinDroid %1$s</string>
+    <string name="network_default">Android 网络连接</string>
+    <string name="network_manage">管理网络</string>
+    <string name="network_wifi">Wi-Fi</string>
+    <string name="network_cell">移动数据</string>
+    <string name="network_eth">以太网</string>
+    <string name="network_other">其他网络</string>
+    <string name="network_none">无默认网络</string>
+    <string name="network_metered">按流量计费</string>
+    <string name="network_private_dns">私人 DNS</string>
+    <string name="network_blocked">Android 已限制 WinDroid 访问网络。</string>
+    <string name="network_sign_in">登录此网络后才能上网。</string>
+    <string name="network_online">Android 已确认可以上网。</string>
+    <string name="network_unknown">Android 尚未确认能否上网。</string>
+    <string name="network_unavailable">无法打开 Android 网络设置。</string>
     <string name="settings_title">设置</string>
     <string name="settings_line">%1$s：%2$s</string>
     <string name="settings_system">系统</string>
+    <string name="pin_screen">固定 WinDroid</string>
+    <string name="unpin_screen">解除固定</string>
+    <string name="pin_hint">防止误滑回 Android 桌面。请在系统提示中确认。固定后仍可从 Windows 打开 Android 应用。个别应用需要先解除固定：这时手机可能会锁屏，等你回来时系统会再次询问是否固定。要解除固定，请回到设置 → Android 应用。</string>
+    <string name="pinned_hint">WinDroid 已固定。也可以用 Android 系统手势解除固定。系统可能会要求你解锁手机。</string>
+    <string name="pinned_no_settings">请先解除固定：WinDroid 固定时，Android 不会打开系统设置。</string>
+    <string name="pinning_unavailable">Android 无法更改屏幕固定状态。</string>
     <string name="settings_graphics">图形</string>
     <string name="switch_on">开</string>
     <string name="switch_off">关</string>
     <string name="more">更多</string>
     <string name="back">返回</string>
     <string name="key_start">开始屏幕</string>
+    <string name="key_search">搜索</string>
+    <string name="settings_find">查找设置</string>
+    <string name="settings_found">搜索结果</string>
+    <string name="settings_found_none">没有找到“%1$s”的结果</string>
     <string name="settings_section_update">应用更新</string>
     <string name="settings_section_image">Windows 镜像</string>
     <string name="settings_auto_update">自动检查更新</string>
@@ -274,12 +310,17 @@
     <string name="installer_sidecar_cert">压缩包内包含证书：%1$s</string>
     <string name="installer_extra_deps_count">附加依赖：%1$d 个</string>
     <string name="installer_extra_cert_name">附加证书：%1$s</string>
+    <string name="xap_store_file">这个文件直接来自 Windows 商店，带有商店的版权保护，无法安装。</string>
+    <string name="xap_no_manifest">这个 XAP 里没有可用的 WMAppManifest.xml。它不是 Windows Phone 应用，或者文件已损坏。</string>
+    <string name="xap_no_program">这个 XAP 里缺少应用的程序 %1$s，文件不完整。</string>
+    <string name="xap_not_arm">这个 XAP 是给电脑上的 Windows Phone 模拟器编译的（x86），需要手机版（ARM）。</string>
     <string name="install_hint_dependency">提示：该应用缺少运行库依赖（如 VCLibs / .NET Native / UI.Xaml），请点击“+ 添加依赖”选择对应的 ARM/ARM64 .appx。</string>
     <string name="install_hint_cert">提示：应用签名证书不受信任，建议切换为“开发者模式（免签名）”安装，或添加发布者 .cer 证书。</string>
     <string name="install_hint_sideload">提示：Windows 拒绝了该包的签名或授权，建议切换为“开发者模式”安装。</string>
     <string name="install_hint_compat">提示：安装包可能是 x86/x64 架构或包含不支持的系统权限，Windows 10 Mobile 需要 ARM / ARM64 / Neutral 架构。</string>
     <string name="install_hint_open">提示：Windows 无法直接解析该安装包，建议切换为“开发者模式”解包安装。</string>
     <string name="install_hint_version">提示：系统中已存在更高版本或不同签名的同包名应用，请先在 Windows 中卸载旧版本再重试。</string>
+    <string name="install_hint_too_many">提示：Windows 最多允许安装 20 个商店以外的应用（包括 WinDroid 自带的应用），现在已经没有空位。请先在 Windows 中卸载一个不再需要的应用，再重试。</string>
 
     <string name="send_to_windows_title">发送到 Windows</string>
     <string name="send_to_windows_summary">准备将 %1$d 个文件%2$s 复制到 Windows：</string>
@@ -320,4 +361,62 @@
     <string name="installer_unknown_package">不支持的文件类型，请选择 .appx、.appxbundle、.msix、.msixbundle、.xap、.cer 或 .zip 文件。</string>
     <string name="installer_dep_badge">依赖</string>
     <string name="installer_cert_badge">证书</string>
+
+    <!-- Display Resolution & Cutout -->
+    <string name="settings_display">显示</string>
+    <string name="display_resolution_default">下次启动：%1$d × %2$d（16:9）</string>
+    <string name="display_resolution_native">下次启动：%1$d × %2$d（原生分辨率）</string>
+    <string name="native_resolution">使用设备原生分辨率</string>
+    <string name="native_resolution_about">开启时（默认），Windows 按这台手机的屏幕形状显示。关闭时为 1440×2560（16:9），Windows 10 Mobile 正是为它设计的；如果开始屏幕或其他界面显示不正常，可以关闭试试。下次启动时生效。</string>
+    <string name="extend_cutout">延伸至状态栏与挖孔区域</string>
+    <string name="extend_cutout_about">仅在使用原生分辨率时有效。关闭时（默认），Windows 显示在状态栏和挖孔下方；开启时，Windows 使用整个屏幕高度，部分内容可能被摄像头遮挡。</string>
+    <string name="settings_vibration">振动</string>
+    <string name="guest_vibration">允许 Windows 振动</string>
+    <string name="guest_vibration_about">关闭后，Windows 里的任何程序都不能让手机振动。Windows 自带的设置只管响铃和导航栏的振动。</string>
+    <string name="display_restart_message">新分辨率将在下次启动 Windows 时生效。</string>
+
+    <!-- Host CPU & OS architecture -->
+    <string name="settings_arch">CPU 与系统架构</string>
+    <string name="arch_cpu_label">处理器</string>
+    <string name="arch_cores">%1$d 核</string>
+    <string name="arch_os_label">系统与内核</string>
+    <string name="arch_abi64_label">64 位 ABI</string>
+    <string name="arch_abi32_label">32 位 ABI</string>
+    <string name="arch_none_64_only">无（仅支持 64 位）</string>
+    <string name="arch_none">无</string>
+    <string name="arch_wow32_label">Windows 32 位引擎</string>
+    <string name="arch_wow32_value">AOT 缓存 + dynarmic JIT</string>
+    <string name="arch_wow32_note_64only">当前设备仅支持 64 位（无原生 ARM32 ABI），32 位 Windows 应用通过 AOT 预编译与 dynarmic JIT 回退运行。</string>
+    <string name="arch_wow32_note_dual">Android 报告支持 32 位 ABI（%1$s），但 Linux ARM64 无法在同一 64 位 WoW64 进程内切换至 AArch32，因此 32 位 Windows 应用仍需使用 AOT 预编译与 dynarmic JIT。</string>
+
+    <!-- Android apps in Windows' list -->
+    <string name="android_apps">Android 应用</string>
+    <string name="android_apps_hint">显示在 Windows 的应用列表里，点按即可打开</string>
+    <string name="android_apps_in_windows">在 Windows 中</string>
+    <string name="android_apps_on">在 Windows 中显示 Android 应用</string>
+    <string name="android_apps_on_about">它们会出现在 Windows 的应用列表里，也可以固定到“开始”屏幕。点按后由 Android 直接打开应用本身；用 Android 的返回或主屏幕操作离开它。</string>
+    <string name="android_apps_working">Windows 正在接收 Android 应用…</string>
+    <string name="android_apps_later">Windows 运行后会接收 Android 应用。</string>
+    <string name="android_apps_fresh">所选应用已在 Windows 的应用列表里。</string>
+    <string name="android_apps_refused">Windows 没有接收 Android 应用（%1$s）。</string>
+    <string name="android_apps_not_allowed">Windows 的开发人员模式已关闭，而这些应用需要它。请在 Windows 的“设置 &gt; 更新和安全 &gt; 针对开发人员”里打开，然后重试。</string>
+    <string name="android_apps_too_many">Windows 不允许再安装更多此类应用。请在 Windows 里卸载一个你自己安装的应用，然后重试。</string>
+    <string name="android_apps_some">Windows 的应用列表里显示了 %1$d 个，共选择了 %2$d 个。Windows 不允许再安装更多此类应用。如需显示其余应用，请在 Windows 里卸载一个你自己安装的应用，然后重试。</string>
+    <string name="android_apps_back">已恢复。如需隐藏某个 Android 应用，请到 WinDroid 的设置里选择。</string>
+    <string name="android_apps_look">图标</string>
+    <string name="android_apps_colours">使用应用自己的颜色</string>
+    <string name="android_apps_colours_about">关闭时，图标底色为 Windows 的主题色，与 Windows 自带应用一致</string>
+    <string name="android_apps_choose">选择应用</string>
+    <string name="android_apps_new">自动添加新应用</string>
+    <string name="android_apps_new_about">以后在 Android 中安装的应用也会出现在 Windows 里</string>
+    <string name="android_apps_find">查找应用</string>
+    <string name="android_apps_count">已显示 %1$d 个，共 %2$d 个</string>
+    <string name="android_apps_all">全选</string>
+    <string name="android_apps_none">全不选</string>
+    <string name="android_apps_open">打开 Android 应用</string>
+    <string name="android_app_gone">无法打开此应用，它可能已从 Android 中卸载。</string>
+    <string name="android_home">主屏幕</string>
+    <string name="android_home_on">把 Windows 用作主屏幕</string>
+    <string name="android_home_about">Android 的主屏幕按钮会回到 Windows 的“开始”屏幕。Android 会再询问一次。此后 Windows 会在手机首次解锁后启动，并一直占用内存。</string>
+    <string name="pinned_no_apps">请先解除固定：WinDroid 固定时，Android 不会打开其他应用。</string>
 </resources>

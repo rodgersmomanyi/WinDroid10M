@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.system.Os
 import android.system.OsConstants
 import android.text.format.Formatter
@@ -75,10 +76,44 @@ class Windows(private val context: Context) {
         get() = choices.getBoolean("show_fps", false)
         set(on) = choices.edit().putBoolean("show_fps", on).apply()
 
+    var shareSensors: Boolean
+        get() = choices.getBoolean("shareSensors", false)
+        set(on) = choices.edit().putBoolean("shareSensors", on).apply()
+
     /** Whether to pass `-v` verbose logging to the kernel (off by default to reduce I/O overhead). */
     var verboseLog: Boolean
         get() = choices.getBoolean("verbose_log", false)
         set(on) = choices.edit().putBoolean("verbose_log", on).apply()
+
+    /**
+     * The user has turned Windows off, and it stays off until they turn it on or open WinDroid anew. That its page is seen once more is no wish
+     * for that: they come back from the settings, from the list of Android's apps, or press Home if Windows is the home screen. It is kept, for
+     * Android may end the app in the meantime; but not longer than the phone is on.
+     */
+    var turnedOff: Boolean
+        get() = choices.getInt("turned_off", 0) == boot
+        set(yes) {
+            val now = if (yes) boot else 0
+            if (choices.getInt("turned_off", 0) != now) choices.edit().putInt("turned_off", now).apply()
+        }
+
+    /** How often the phone has been started, from 1. */
+    private val boot = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 1).coerceAtLeast(1)
+
+    /** Whether to use the Android device's portrait resolution, or else 1440x2560. Counts from the next start of Windows. */
+    var nativeResolution: Boolean
+        get() = choices.getBoolean("native_resolution", true)
+        set(on) = choices.edit().putBoolean("native_resolution", on).apply()
+
+    /** Whether Windows at the device's own resolution also gets the height of the status bar and camera cutout. */
+    var extendIntoCutout: Boolean
+        get() = choices.getBoolean("extend_into_cutout", false)
+        set(on) = choices.edit().putBoolean("extend_into_cutout", on).apply()
+
+    /** Whether Windows may use the phone's vibration motor. */
+    var guestVibration: Boolean
+        get() = choices.getBoolean("guest_vibration", true)
+        set(on) = choices.edit().putBoolean("guest_vibration", on).apply()
 
     /** Whether to automatically compile new or modified 32-bit libraries and apps on startup and in background. */
     // Off unless chosen: 1696 of an image's 1799 modules took 13 GB and six and a half minutes in a virtual machine, all before
@@ -781,9 +816,15 @@ class Windows(private val context: Context) {
      * uncompiled or modified files (staying silent if everything is up to date).
      * When [force] is true (Settings -> Pre-compile), recompiles every 32-bit module from scratch.
      */
-    fun precompileAot(force: Boolean = false, started: (Process) -> Unit, progress: (done: Float?, detail: String?, counter: String?) -> Unit) {
+    fun precompileAot(
+        force: Boolean = false,
+        started: (Process) -> Unit,
+        skipped: () -> Boolean = { false },
+        progress: (done: Float?, detail: String?, counter: String?) -> Unit,
+    ) {
         syncOverlay()
         if (!force && !autoCompileAot) return
+        if (skipped()) return
         val kernel = File(libraries, "libpocketnt.so")
         val imageMarker = File(files, ".w10m-image")
         if (!kernel.isFile || !imageMarker.isFile || !File(drive, "Windows/SysArm32").isDirectory) return
@@ -800,26 +841,37 @@ class Windows(private val context: Context) {
             .redirectError(aotLog)
             .start()
         started(process)
-        process.inputStream.bufferedReader().forEachLine { line ->
-            val f = line.split(" ")
-            when (f.firstOrNull()) {
-                "p" -> if (f.size >= 4) {
-                    showedUi = true
-                    val idx = f[1].toIntOrNull() ?: 0
-                    val total = (f[2].toIntOrNull() ?: 1).coerceAtLeast(1)
-                    val name = f[3]
-                    progress(idx.toFloat() / total.toFloat(), name, "${(idx + 1).coerceAtMost(total)} / $total")
-                }
-                "d" -> if (f.size >= 6) {
-                    showedUi = true
-                    val doneCount = f[1].toIntOrNull() ?: 0
-                    val total = (f[2].toIntOrNull() ?: 1).coerceAtLeast(1)
-                    val name = f[3]
-                    progress(doneCount.toFloat() / total.toFloat(), name, "$doneCount / $total")
+        try {
+            process.inputStream.bufferedReader().forEachLine { line ->
+                if (skipped()) return@forEachLine
+                val f = line.split(" ")
+                when (f.firstOrNull()) {
+                    "p" -> if (f.size >= 4) {
+                        showedUi = true
+                        val idx = f[1].toIntOrNull() ?: 0
+                        val total = (f[2].toIntOrNull() ?: 1).coerceAtLeast(1)
+                        val name = f[3]
+                        progress(idx.toFloat() / total.toFloat(), name, "${(idx + 1).coerceAtMost(total)} / $total")
+                    }
+                    "d" -> if (f.size >= 6) {
+                        showedUi = true
+                        val doneCount = f[1].toIntOrNull() ?: 0
+                        val total = (f[2].toIntOrNull() ?: 1).coerceAtLeast(1)
+                        val name = f[3]
+                        progress(doneCount.toFloat() / total.toFloat(), name, "$doneCount / $total")
+                    }
                 }
             }
+        } catch (e: java.io.IOException) {
+            if (!skipped()) throw e
         }
         val code = process.waitFor()
+        if (skipped()) {
+            Log.i(Session.TAG, "AOT pre-compilation skipped by user (exit $code)")
+            // The files that it was writing: the next pass would remove them, but after a skip there may be none for long.
+            File(files, "c.aot").listFiles { f -> f.name.startsWith("new.") }?.forEach { it.delete() }
+            return
+        }
         if (code == 0) {
             aotStamp()?.let { want -> runCatching { aotStampFile.writeText(want) } }
             if (showedUi) progress(1f, context.getString(R.string.compiling_done), null)
@@ -831,7 +883,9 @@ class Windows(private val context: Context) {
     /** Lightweight stamp of app-install directories so newly installed 32-bit apps can be compiled in background. */
     fun appInstallStamp(): String {
         val dirs = listOf(
+            File(drive, "Data/PROGRAMS"),
             File(drive, "Data/PROGRAMS/WINDOWSAPPS"),
+            File(drive, "Data/Programs"),
             File(drive, "Data/Programs/WindowsApps"),
             File(drive, "Programs"),
             File(drive, "WPSystem"),
@@ -890,6 +944,7 @@ class Windows(private val context: Context) {
             // budget.cpp keeps all suspended apps & background tasks alive until real RAM pressure hits.
             environment()["POCKETNT_PROCESSES"] = if (limited) "$PROCESSES" else "0"
             environment()["POCKETNT_SUSPENDED"] = "0"
+            if (!Motor.exists(context)) environment()["POCKETNT_MOTOR"] = "0"
             if (limited) environment()["POCKETNT_CANARY"] = spare.mapNotNull(::pidOf).joinToString(",")
             if (verboseLog) environment()["POCKETNT_LOGTIME"] = "1"
         }.start()
@@ -1048,10 +1103,12 @@ class Windows(private val context: Context) {
     }
 
     /**
-     * Upgrades installed WP 7.0 Silverlight/XNA apps (RuntimeType 2 or 3, ApplicationPlatformVersion 1792 = 0x0700)
+     * Upgrades installed WP 7.0 XAP apps (RuntimeType != 1, ApplicationPlatformVersion 1792 = 0x0700)
      * to WP 7.1 (1793 = 0x0701) and enables Start-tile Fast App Resume in StateRepository-Machine.srd while Windows
      * is stopped.
      * Verified against W10M 10.0.15254:
+     * - pacmanserver.dll!0x18015a010: RuntimeType is 1 = Native, 2 = Silverlight/XAML, 3 = XNA, 4 = Modern Native (WP8).
+     *   1 is what Windows' own programs have. They are in Xap too, with version 1792, so only RuntimeType keeps them out.
      * - execmanserver.dll!0x180085004..0x18008503c: dehydrates/kills TaskHost.exe on Start ONLY when RuntimeType is 2/3
      *   and AppPlatformVersion == 7.0; for 7.1+ it Freezes (0x41) and keeps the app dormant in RAM for Fast App Switching.
      * - pacmanserver.dll!0x18015b390..0x18015b408 & enum table 0x180094710: ActivationPolicy 0=Resume, 1=ResumeSameParams,
@@ -1072,30 +1129,30 @@ class Windows(private val context: Context) {
             SQLiteDatabase.openDatabase(dbFile.path, null, flags).use { db ->
                 val count = db.rawQuery(
                     "SELECT COUNT(*) FROM Xap WHERE ApplicationPlatformVersion = 1792 " +
-                        "AND _XapID IN (SELECT ProductId FROM Task WHERE RuntimeType IN (2, 3))",
+                        "AND _XapID IN (SELECT ProductId FROM Task WHERE RuntimeType != 1)",
                     null,
                 ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
                 if (count > 0) {
                     db.execSQL(
                         "UPDATE Xap SET ApplicationPlatformVersion = 1793 " +
                             "WHERE ApplicationPlatformVersion = 1792 " +
-                            "AND _XapID IN (SELECT ProductId FROM Task WHERE RuntimeType IN (2, 3))",
+                            "AND _XapID IN (SELECT ProductId FROM Task WHERE RuntimeType != 1)",
                     )
-                    Log.i("W10M", "Upgraded $count WP 7.0 XNA/Silverlight app(s) to 7.1 Fast App Switching")
+                    Log.i("W10M", "Upgraded $count WP 7.0 app(s) to 7.1 Fast App Switching")
                 }
                 val policyCount = db.rawQuery(
-                    "SELECT COUNT(*) FROM Task WHERE TaskType = 1 AND RuntimeType IN (2, 3) AND ActivationPolicy = 2",
+                    "SELECT COUNT(*) FROM Task WHERE TaskType = 1 AND RuntimeType != 1 AND ActivationPolicy = 2",
                     null,
                 ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
                 if (policyCount > 0) {
                     db.execSQL(
                         "UPDATE Task SET ActivationPolicy = 0 " +
-                            "WHERE TaskType = 1 AND RuntimeType IN (2, 3) AND ActivationPolicy = 2",
+                            "WHERE TaskType = 1 AND RuntimeType != 1 AND ActivationPolicy = 2",
                     )
                     Log.i("W10M", "Updated ActivationPolicy to Resume (0) for $policyCount WP7/8 task(s)")
                 }
                 val resumeCount = db.rawQuery(
-                    "SELECT COUNT(*) FROM Task WHERE TaskType = 1 AND RuntimeType IN (2, 3) " +
+                    "SELECT COUNT(*) FROM Task WHERE TaskType = 1 AND RuntimeType != 1 " +
                         "AND (BackgroundExecability IS NULL OR BackgroundExecability = '') " +
                         "AND ProductId IN (SELECT _XapID FROM Xap WHERE ApplicationPlatformVersion = 1793)",
                     null,
@@ -1103,7 +1160,7 @@ class Windows(private val context: Context) {
                 if (resumeCount > 0) {
                     db.execSQL(
                         "UPDATE Task SET BackgroundExecability = 'LocationTracking' " +
-                            "WHERE TaskType = 1 AND RuntimeType IN (2, 3) " +
+                            "WHERE TaskType = 1 AND RuntimeType != 1 " +
                             "AND (BackgroundExecability IS NULL OR BackgroundExecability = '') " +
                             "AND ProductId IN (SELECT _XapID FROM Xap WHERE ApplicationPlatformVersion = 1793)",
                     )

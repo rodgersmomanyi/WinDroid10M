@@ -1,0 +1,6 @@
+ready: 0
+suspended 60 times, 0 refused
+wrong sums: 0, old code: 0, threads that did not go on: 0
+ended: 0 with 5
+[exit 0]
+given back often enough

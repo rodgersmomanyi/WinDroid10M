@@ -4,10 +4,11 @@
 // placeholder: the adapter (kernel/src/nt/wifi.cpp) is already in that network.
 //
 // The profile is a kept one, as the connection manager (Wcmsvc) tells the others of the internet behind a network only
-// if it has a profile for it. Which networks are known is Android's business, though: Windows has this one profile only.
+// if it has a profile for it. The other networks around have one, too: so the settings take them for known and ask for no
+// password when the user chooses one. The adapter then has Android ask, which joins it, and Windows follows.
 //
 // The adapter's device has a file for this, \\.\NativeWiFiP\ANDROID: a read ends when Android uses another network than
-// the one that the last read told of.
+// the one that the last read told of, or when the user comes back from Android's networks.
 #include "windows.h"
 
 typedef struct { u32 security, length; u8 ssid[32]; } Network;
@@ -46,6 +47,10 @@ static u16* add_text(u16* to, const u16* s) {  // as XML
     return *to = 0, to;
 }
 
+// In place of the password: "known to Android", twice, as a key of 32 bytes. Windows' settings write what the user types as
+// a passphrase, so it is known by this whose profile it is.
+#define KNOWN_TO_ANDROID L"6B6E6F776E20746F20416E64726F6964"
+
 // `name` gets the profile's, which is the network's if that is text
 static void profile(const Network* n, u16* to, u16 name[65]) {
     static const u16 kHex[] = L"0123456789ABCDEF";
@@ -66,7 +71,7 @@ static void profile(const Network* n, u16* to, u16 name[65]) {
                  L"<MSM><security><authEncryption><authentication>");
     to = add(to, n->security ? L"WPA2PSK</authentication><encryption>AES" : L"open</authentication><encryption>none");
     to = add(to, L"</encryption><useOneX>false</useOneX></authEncryption>");
-    if (n->security) to = add(to, L"<sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>known to Android</keyMaterial></sharedKey>");
+    if (n->security) to = add(to, L"<sharedKey><keyType>networkKey</keyType><protected>false</protected><keyMaterial>" KNOWN_TO_ANDROID KNOWN_TO_ANDROID L"</keyMaterial></sharedKey>");
     add(to, L"</security></MSM></WLANProfile>");
 }
 
@@ -118,13 +123,73 @@ static int same(const u16* a, const u16* b) {
     return *a == *b;
 }
 
-// Deletes the profiles of all networks but `name`
-static void forget(Wlan* w, const u16* name) {
-    WlanProfiles* all;
-    if (WlanGetProfileList(w->wlan, &w->adapter, 0, &all)) return;
-    for (u32 i = 0; i < all->count; ++i)
-        if (!same(all->one[i].name, name)) WlanDeleteProfile(w->wlan, &w->adapter, all->one[i].name, 0);
-    WlanFreeMemory(all);
+static int has(const u16* text, const u16* word) {
+    for (; *text; ++text) {
+        const u16 *a = text, *b = word;
+        while (*b && *a == *b) ++a, ++b;
+        if (!*b) return 1;
+    }
+    return 0;
+}
+
+// Whether the profile that Windows has is one of ours. The settings write others: for a network that Windows joins by itself,
+// which would ask the user for another network whenever it is around, or with a password typed there, which must not stay.
+// And a network can change to another kind.
+static int ours(Wlan* w, const u16* name, u32 security) {
+    u16* xml;
+    if (WlanGetProfile(w->wlan, &w->adapter, name, 0, &xml, 0, 0)) return 1;
+    const int yes = has(xml, L"<connectionMode>manual") && has(xml, security ? L"<keyType>networkKey" : L"<authentication>open");
+    WlanFreeMemory(xml);
+    return yes;
+}
+
+// Gives each network around a profile, and takes away those of networks that are gone; `now` is Android's own. True if the
+// user has made Windows forget one since the last time: that is a wish that only Android can fulfil.
+enum { kMost = 50 };  // the adapter tells of 48
+static int keep_profiles(Wlan* w, const Network* now) {
+    static u16 kept[kMost][65], next[kMost][65], xml[1200];
+    static u32 count;
+    u8 sure[kMost];  // whether the profile is there
+    WlanNetworks* around;
+    WlanProfiles* old;
+    u32 n = 0, reason;
+    int forgotten = 0;
+    if (WlanGetAvailableNetworkList(w->wlan, &w->adapter, 0, 0, &around)) return 0;
+    if (WlanGetProfileList(w->wlan, &w->adapter, 0, &old)) return WlanFreeMemory(around), 0;
+    // The one in use comes first; it may not be in Windows' list yet.
+    for (int i = now->length ? -1 : 0; i < (int)around->count && n < kMost; ++i) {
+        Network one = *now;
+        if (i >= 0) {
+            const WlanNetwork* a = &around->one[i];
+            if (!a->ssid.length || a->ssid.length > 32) continue;  // it says no name
+            one.security = a->secured, one.length = a->ssid.length;
+            for (u32 k = 0; k < 32; ++k) one.ssid[k] = a->ssid.ssid[k];
+        }
+        u16* name = next[n];
+        profile(&one, xml, name);
+        int there = 0, was = 0;
+        for (u32 k = 0; k < n; ++k) there |= same(next[k], name);  // Windows lists it more than once
+        if (there) continue;
+        for (u32 k = 0; k < old->count; ++k) there |= same(old->one[k].name, name);
+        for (u32 k = 0; k < count; ++k) was |= same(kept[k], name);
+        forgotten |= was && !there;
+        // The one in use gets its profile when Windows joins it, but a password that was typed for it must not stay either.
+        if (there ? !ours(w, name, one.security) : i >= 0) there |= !WlanSetProfile(w->wlan, &w->adapter, 0, xml, 0, 1, 0, &reason);
+        sure[n++] = there != 0;
+    }
+    for (u32 k = 0; k < old->count; ++k) {
+        int there = 0;
+        for (u32 i = 0; i < n; ++i) there |= same(next[i], old->one[k].name);
+        if (!there) WlanDeleteProfile(w->wlan, &w->adapter, old->one[k].name, 0);
+    }
+    count = 0;
+    for (u32 i = 0; i < n; ++i) {
+        for (u32 k = 0; sure[i] && k < 65; ++k) kept[count][k] = next[i][k];
+        count += sure[i];
+    }
+    WlanFreeMemory(old);
+    WlanFreeMemory(around);
+    return forgotten;
 }
 
 // Switches Wi-Fi on in Windows. WlanSvc keeps how the switch was, and Android's Wi-Fi may have been off in the last session.
@@ -145,7 +210,6 @@ static void join(Wlan* w, const Network* n) {
     u32 reason;
     WlanConnectionParameters p = {0 /*a profile that is kept*/, name, 0, 0, 1 /*with access points*/, 0};
     profile(n, xml, name);
-    forget(w, name);
     if (!WlanSetProfile(w->wlan, &w->adapter, 0, xml, 0, 1, 0, &reason)) WlanConnect(w->wlan, &w->adapter, &p, 0);
 }
 
@@ -169,22 +233,25 @@ static u32 work(void* unused) {
             n = next, failures = 0, switches = 8;
             ReadFile(device, &next, sizeof next, 0, &o);
         } else if (what == 2) {  // Windows is at work; when it is done there is no more news
-            wait = n.length ? 1500 : INFINITE;
+            wait = 1500;
             continue;
+        }
+        if (n.length && switches && open_wlan(&w)) switch_on(&w), --switches;
+        const int at = where(&w, &n);
+        if (at == kBusy || at == kNoService) {  // while it connects, its profile stays as it is
+            wait = at == kNoService ? 5000 : n.length ? 3000 : INFINITE;
+            continue;
+        }
+        if (keep_profiles(&w, &n)) {
+            static OVERLAPPED told;
+            u32 none;
+            DeviceIoControl(device, 0x12FF00 /*a network is forgotten*/, 0, 0, 0, 0, &none, &told);
         }
         wait = INFINITE;
-        if (!n.length) {
-            if (open_wlan(&w)) forget(&w, L"");
-            continue;
-        }
-        if (switches && open_wlan(&w)) switch_on(&w), --switches;
-        switch (where(&w, &n)) {
-            case kThere: failures = switches = 0; break;
-            case kBusy: wait = 3000; break;
-            case kNoService: wait = 5000; break;
-            case kElsewhere:
-                join(&w, &n);
-                wait = ++failures < 6 ? 5000 : 60000;
+        if (at == kThere) failures = switches = 0;
+        else if (n.length) {
+            join(&w, &n);
+            wait = ++failures < 6 ? 5000 : 60000;
         }
     }
     CancelIoEx(device, 0);

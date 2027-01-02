@@ -71,6 +71,7 @@ struct Cell {
     u64 owner = 0;  // the thread that has the mutant
     u32 recursion = 0;
     Cell *prev = nullptr, *next = nullptr;
+    Cell *mprev = nullptr, *mnext = nullptr;  // intrusive list of ObjType::Mutant cells only
     sstring name;
     // sections
     u64 size = 0, mem = 0, block = 0;  // mem: where in the session's memory, for one with no file
@@ -166,6 +167,9 @@ std::vector<std::shared_ptr<Object>> local_ports();
 void release(Cell* c);
 // After a change of state: wakes the other processes that hold the cell. Guard held.
 void changed(Cell* c);
+void alpc_changed(Cell* c);
+// For this process itself, when who made the change does not call wake_self(): the bridge thread does it.
+void alpc_changed_here();
 void wake_holders(u64 slots);
 // Waits for messages of ports. Who sends one wakes the reader in the other process itself: no thread
 // there has to pass it on. Look for the message after mail_seen() and before wait_mail().

@@ -148,6 +148,9 @@ std::vector<u8> reg_save_hive(RegNode& n);
 const RegValue* reg_value(RegNode& n, const std::u16string& name);
 NTSTATUS reg_set_value(RegNode& n, const std::u16string& name, u32 type, const u8* data, size_t size);
 NTSTATUS reg_delete_value(RegNode& n, const std::u16string& name);
+// For what the kernel itself puts in: a key with those above it, made if it is not there, and a text. Nothing happens to no key.
+std::shared_ptr<RegNode> reg_make(const std::u16string& path);  // \REGISTRY\MACHINE\...
+void reg_set_text(const std::shared_ptr<RegNode>& n, const std::u16string& name, const std::u16string& text, u32 type = reg::REG_SZ);
 
 // Key objects (nt/registry.cpp) by path, to pass one to another process.
 struct Object;

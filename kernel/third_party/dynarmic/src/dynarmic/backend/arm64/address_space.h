@@ -39,6 +39,9 @@ public:
 
     virtual void ClearCache();
 
+    // PocketNT: releases resident pages of the JIT code cache beyond the prelude via MADV_DONTNEED.
+    size_t ReleaseCacheMemory();
+
     void DumpDisassembly() const;
 
     // PocketNT: for Jit::Done.

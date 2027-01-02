@@ -1,6 +1,6 @@
 // Security descriptors of registry keys: those of the image, of new keys, changed ones; and a key saved to a file, which
 // has to have the same subkeys, values and descriptors when it is loaded again. Also what a thread sees of its own
-// impersonation in its TEB, where Windows' libraries look.
+// impersonation in its TEB, where Windows' libraries look. And the triggers that services.exe reads: from number 0 on.
 // link: ntdll.dll kernelbase.dll sechost.dll
 #include "test.h"
 
@@ -98,6 +98,20 @@ static u32 impersonating(void) {
     return *(u32*)(teb + 0x179C);
 }
 
+// services.exe reads 0, 1, 2 ... and stops at the first number that is missing. The image begins with a later one.
+static void triggers(const u16* service) {
+    HANDLE services = key(L"\\Registry\\Machine\\SYSTEM\\ControlSet001\\Services", 0, 0), all = 0, one;
+    u16 path[64], name[64];
+    u32 n = 0, there = 0, size = 64, got = 0;
+    for (const u16* s = service; *s;) path[n++] = *s++;
+    for (const u16* s = L"\\TriggerInfo"; (path[n++] = *s++);) {}
+    RegOpenKeyExW(services, path, 0, 0x20019, &all);
+    while (!RegEnumKeyExW(all, there, name, &size, 0, 0, 0, 0)) ++there, size = 64;
+    for (u16 number[] = L"0"; number[0] <= '9' && !RegOpenKeyExW(all, number, 0, 0x20019, &one); ++number[0]) ++got, RegCloseKey(one);
+    say("triggers of %S: %s, %s\n", service, there ? "some" : "NONE", got == there ? "numbered from 0 on" : "WITH A GAP");
+    RegCloseKey(all), RegCloseKey(services);
+}
+
 void start(void) {
     say("of the image: %S\n", descriptor(key(L"\\Registry\\Machine\\SYSTEM\\ControlSet001\\Services\\ClipSVC", 0, 0)));
     HANDLE t = key(TEST, 0, 1), sub = key(L"Sub", t, 1);
@@ -121,5 +135,6 @@ void start(void) {
     say(", %d", impersonating());
     RevertToSelf();
     say(", %d\n", impersonating());
+    triggers(L"SensorService"), triggers(L"EFS"), triggers(L"bssvc");
     ExitProcess(0);
 }

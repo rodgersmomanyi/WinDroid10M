@@ -1,0 +1,2 @@
+motion sensor ok
+motion I/O ok

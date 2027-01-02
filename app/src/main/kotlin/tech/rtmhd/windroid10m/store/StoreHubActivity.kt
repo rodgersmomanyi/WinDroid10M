@@ -129,10 +129,11 @@ class StoreHubActivity : Activity() {
         }
         scroll.addView(contentArea, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         root.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        root.setOnApplyWindowInsetsListener { _, insets ->
-            val top = insets.getInsets(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
-            val bottom = insets.getInsets(WindowInsets.Type.navigationBars() or WindowInsets.Type.ime()).bottom
-            header.setPadding(dp(16), top + dp(12), dp(16), dp(12))
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            val top = run.w10m.app.Bars.above(insets)
+            val cutout = run.w10m.app.Bars.camera(insets)
+            val bottom = maxOf(run.w10m.app.Bars.below(v, insets), run.w10m.app.Bars.keyboard(v, insets))
+            header.setPadding(dp(16), maxOf(top, cutout) + dp(12), dp(16), dp(12))
             scroll.setPadding(0, 0, 0, bottom)
             insets
         }
@@ -391,6 +392,25 @@ class StoreHubActivity : Activity() {
         )
         contentArea.addView(
             buildFeaturedCard(
+                glyph = "V",
+                glyphBg = 0xFF0078D7.toInt(),
+                title = "Venetium (Chromium 150)",
+                subtitle = "Native ARM W10M Chromium · ~122 MB · Computershik73/venetium-w10m",
+                actionLabel = "Install",
+                onAction = { statusTv, actionBtn ->
+                    actionBtn.isEnabled = false
+                    NativeAppProvisioner.installVenetium(this) { msg, busy ->
+                        if (isDestroyed || isFinishing) return@installVenetium
+                        statusTv.visibility = View.VISIBLE
+                        statusTv.text = msg
+                        actionBtn.isEnabled = !busy
+                    }
+                },
+            ),
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) },
+        )
+        contentArea.addView(
+            buildFeaturedCard(
                 glyph = "🛍",
                 glyphBg = 0xFF6B21A8.toInt(),
                 title = "Live Store (One Live)",
@@ -446,6 +466,7 @@ class StoreHubActivity : Activity() {
         contentArea.addView(sectionHeader("W10M Community Sources"))
         val links = listOf(
             "Live Store (One Live)" to "https://store.live.net.co/",
+            "Venetium W10M Releases (Chromium 150)" to "https://github.com/Computershik73/venetium-w10m/releases",
             "Gecko W10M Releases (Firefox 155)" to "https://github.com/Computershik73/gecko-w10m/releases",
             "Windows Universal Tool (WUT)" to "https://github.com/basharast/wut/releases",
             "W10M Group Releases (GitHub)" to "https://github.com/W10M-Group",

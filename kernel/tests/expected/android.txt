@@ -1,0 +1,22 @@
+no such file: error 995, process none
+a placeholder: error 995, process none
+another case: error 995, process none
+no Id: error 995, process none
+an Id of other characters: error 995, process none
+an Id without an end: error 995, process none
+an Id that is too long: error 995, process none
+another program beside it: runs, and ends with 7
+one of its name in no package: runs, and ends with 7
+one of its name elsewhere: runs, and ends with 7
+App Settings: error 995, process none
+another case of it: error 995, process none
+[exit 0]
+[android] opens A1b2
+[android] opens A1b2
+[android] opens A2
+[android] a placeholder without an app: "C:\Data\Programs\W10MAndroid\test\android.exe" -Server
+[android] a placeholder without an app: "C:\Data\Programs\W10MAndroid\test\android.exe" -ServerName:A 1	x.AppXcd.mca
+[android] a placeholder without an app: "C:\Data\Programs\W10MAndroid\test\android.exe" -ServerName:A1
+[android] a placeholder without an app: "C:\Data\Programs\W10MAndroid\test\android.exe" -ServerName:A1234567890123456789012345678901234567890123456789012345678901234.AppXcd.mca
+[android] opens settings
+[android] opens settings

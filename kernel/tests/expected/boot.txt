@@ -13,6 +13,7 @@ DcomLaunch
 Dhcp
 dmwappushservice
 Dnscache
+EFS
 execmanservice
 FontCache
 InputService
@@ -44,10 +45,12 @@ TokenBroker
 UnistoreSvc
 UserDataSvc
 UserManager
+Wcmsvc
 WininetCacheSvc
 WpnUserService
+WwanSvc
 --- automatic services that do not run
---- 47 running, 0 automatic ones not
+--- 50 running, 1 automatic ones not
 Global\LSA_SUBSYSTEM_INITIALIZED: set
 Global\SC_AutoStartPhase1Done: set
 Global\SC_AutoStartComplete: set

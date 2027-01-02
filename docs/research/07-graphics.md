@@ -89,9 +89,24 @@ Fences: for type 3 the value is written directly in the structure; only type 5 (
 
 ## 4. The display clock
 
-Refreshes are calculated from the performance counter, 60 per second, the n-th one at `n * 10^7 / 60`. dwmcore says with
-`SetSyncRefreshCountWaitTarget` which refresh it waits for, and the clock thread wakes up only at that moment, so there are no
-timed wake-ups when idle. A flip counts as "displayed" only from the next refresh on, and the statistics are answered accordingly.
+Refreshes are calculated from the performance counter, 60 per second unless `POCKETNT_REFRESH_RATE` names another number from 30 to
+240 (anything else changes nothing), the n-th one at `n * 10^7 / rate`. The app passes the rate of its setting "Display refresh
+rate"; "Auto" is the fastest mode of the phone's screen at its present size. dwmcore says with `SetSyncRefreshCountWaitTarget` which
+refresh it waits for, and the clock thread wakes up only at that moment, so there are no timed wake-ups when idle. A flip counts as
+"displayed" only from the next refresh on, and the statistics are answered accordingly.
+
+This is a clock of our own. It has the rate of the phone's screen, but not its phase, and it goes on at its rate if Android changes
+the screen's (battery saver).
+
+Whoever asks for the rate gets this one: `NtGdiGetDeviceCaps` (`VREFRESH`), `NtUserEnumDisplaySettings`, `NtUserQueryDisplayConfig`,
+`NtUserDisplayConfigGetDeviceInfo` and `NtGdiDdDDIGetDisplayModeList`. dwmcore passes it on: `IDCompositionDevice::GetFrameStatistics`
+of another process says 60 and 120 [observed]. `NtGdiDdDDIGetScanLine` reads the same clock; the vertical blank is the first part of
+a refresh, so that a program woken by the blank finds the line there. The test is `refresh`.
+
+A flip copies whole rows in one piece where it can: for the whole screen 0.4 to 0.7 ms in dwm.exe, row by row 0.75 to 1.0 ms
+[observed, m4client with "full", virtual machine, 1440x2560].
+
+What a faster clock costs: section 13.11.
 
 ## 5. The driver code (win32kbase.sys)
 
@@ -140,7 +155,7 @@ timed wake-ups when idle. A flip counts as "displayed" only from the next refres
 | Input sinks looking up a window | The driver's own handle table is empty (section 12.3), so input sinks of kind 3 have no window. Touch is dispatched by `win32k/`; no effect seen so far |
 | dxgk Escape type 1034 (40 bytes) | Called by dwm, unknown, refused |
 | dxgk Escape type 1032 (head-mounted displays) | Implemented: 0 of them |
-| `NtGdiDdDDIGetDisplayModeList` | Implemented: the panel's only mode (screen size, A8R8G8B8, 60 Hz, progressive); the structure follows the public documentation and was not checked against dxgkrnl of 15254 |
+| `NtGdiDdDDIGetDisplayModeList` | Implemented: the panel's only mode (screen size, A8R8G8B8, the refresh rate of section 4, progressive); the structure follows the public documentation and was not checked against dxgkrnl of 15254 |
 | `NtGdiDdDDIQueryProcessOfferInfo`, `TrimProcessCommitment` | Implemented, answer 0 bytes (`OfferAllocations` is not implemented, so no memory has been offered). The structures were read from the disassembly of the caller, PsmServiceExtHost.dll |
 | `NtGdiDdDDIGetYieldPercentage` | Implemented: a valid device gets the answer 0% (the structure layout `{hDevice, percentage@4}` is from memory, not checked, and no call was tested either) |
 | `NtMapCMFModule` | Not implemented, no effect at present |
@@ -247,6 +262,9 @@ points, in this order:
 
 [observed] With a screen of 1080x2400 UIX throws 0xE0554958 even with HWRPanel.dll; with 1440x2560 it goes on. The image has
 resources only for 1440x2560.
+[observed, 2026-12-30] With the native resolution setting (opt-in then, the default since 0.8.1) and a `resolve_nt_path` fallback in `kernel/src/fs.cpp` that maps
+missing `<Name><W>x<H>.dll` files and `<W>x<H>/` directories to `1440x2560` (without modifying files on disk), a Galaxy S25 Edge
+(`SM-S937B`, Android 17) boots to Start at full `1440x3120` (and Settings → System → About reports `1440x3120`).
 
 **5 (FingerKB)** [observed]: `sub_305f60` goes through the list of "languages that are turned on", `{count, id[]}` (the low 16
 bits of an id are the language, bits 20-23 the index), and reads Image, StackId, StackIndex and Label of
@@ -525,6 +543,21 @@ One value every 2 seconds; for processor time, one core is 100%.
 
 [inferred] The bottleneck is Start's own drawing: it redraws the whole screen in every frame (3.69 megapixels per frame), while
 Settings only moves what is already there. Start is where a Vulkan driver gains most.
+
+**With a faster display clock** (section 4) [observed 2026-12-29, the same kind of virtual machine, WARP; frames per second, and
+processor time of all of Windows, for m4client of dwm.exe alone; a finger scrolls up and down for 8 seconds, two or three times]:
+
+| Picture | 60 Hz | 120 Hz | 240 Hz |
+|---|---|---|---|
+| Settings | 60, 56 to 57% | 117 to 118, 111 to 118% | 179 to 185, 175% |
+| Settings, in the app | 59 to 60, 57 to 65%, the app itself 9 to 10% | 118 to 119, 87 to 95%, the app itself 14 to 15% | not measured |
+| App list of Start | 54, 433 to 465% | 60 to 66, 452 to 461% | not measured |
+| m4client, a small square | 60, 5 to 6% | 119 to 120, 6 to 17% | 230 to 240, 12 to 23% |
+| m4client, the whole screen | 60, 92 to 123% | 118 to 120, 196 to 223% | not measured |
+
+So 120 Hz costs one and a half times to twice the processor time where the pictures are ready in time, and gives next to nothing
+where Start draws with WARP.
+The virtual machine's own screen has 60 Hz: how it looks, and what it does to a phone's battery, has not been seen.
 
 ### 13.12 A study for a Vulkan driver: why Start redraws every frame, and how much faster it can get
 

@@ -24,12 +24,11 @@ struct KmtEscape {  // D3DKMT_ESCAPE
 };
 LONG(WINAPI* g_escape)(const KmtEscape*);
 #if defined(_M_ARM) || defined(__arm__)
-constexpr u32 kArena = 32u << 20, kLargest = 4u << 20;
 constexpr u64 kReclaimBudget = 96u << 20;
 #else
-constexpr u32 kArena = 64u << 20, kLargest = 4u << 20;
 constexpr u64 kReclaimBudget = 256u << 20;
 #endif
+constexpr u32 kArena = 16u << 20, kLargest = 4u << 20;  // most programs need no second one; it is there for as long as they run
 }  // namespace
 
 bool Client::escape(u32 op, u32 a, u32& b, u64& p) {

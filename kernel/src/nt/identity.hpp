@@ -59,6 +59,7 @@ struct Identity {
     u64 session = 0;  // the logon session
     Sid user;
     Groups groups, restricted, capabilities;
+    Groups declared;    // what the phone's registry has for the package beside those; counts for access, and is not shown
     Sid package;        // of the app container, if it is in one
     u32 container = 0;  // the number of that
     u64 privileges = 0;  // that it has, enabled or not; by their LUID

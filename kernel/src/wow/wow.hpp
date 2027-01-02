@@ -73,6 +73,8 @@ bool fault(ucontext_t* uc, const ExceptionRecord& rec);
 void code_changed(u64 start, u64 size, bool aot_invalidate = true);
 // Drains recorded AOT blocks from idle translators and flushes the persistent AOT cache.
 void flush_aot();
+// Drops compiled JIT code caches of idle translators (called when a job is frozen/suspended).
+void trim_jit();
 // For the log: how many there are, the memory they take, and the blocks of code in them.
 void log_engine();
 

@@ -1,0 +1,5 @@
+<!-- A list, and what stands before each line in it. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="32dp" android:height="32dp" android:viewportWidth="32" android:viewportHeight="32">
+    <path android:strokeColor="#FF000000" android:strokeWidth="2" android:pathData="M4,5H10V11H4zM4,21H10V27H4zM15,8H28M15,24H28M4,16H10M15,16H28" />
+</vector>

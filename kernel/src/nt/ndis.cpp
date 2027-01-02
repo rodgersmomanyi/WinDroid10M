@@ -23,8 +23,8 @@ constexpr u32 kAcquireActive = 0x170088, kReleaseActive = 0x17008C;  // an adapt
 constexpr u32 kAcquireActive2 = 0x1700A0, kReleaseActive2 = 0x1700A4;
 // \Device\{GUID}
 constexpr u32 kQueryGlobal = 0x170002;     // u32 OID -> its value
-constexpr u32 kQueryAll = 0x17000E;        // the same, for programs with fewer rights
-constexpr u32 kQuerySelected = 0x17003E;   // u32 OIDs... -> {u32 OID, length, value}... of those that are known
+constexpr u32 kQuerySelected = 0x17000E;   // IOCTL_NDIS_QUERY_SELECTED_STATS: u32 OIDs... -> {u32 OID, length, value}...
+constexpr u32 kQuerySelected2 = 0x17003E;  // extended selected-stats form used by some callers
 
 constexpr NTSTATUS kInvalidOid = 0xC0010017;  // STATUS_NDIS_INVALID_OID
 
@@ -73,6 +73,7 @@ std::string query(const Interface& i, u32 oid) {
         case 0x00010206: return bytes(link_speed(i)) + bytes(link_speed(i));        // OID_GEN_MAX_LINK_SPEED: out, in
         case 0x00010114: return bytes<u32>(i.up ? 0 : 1);            // OID_GEN_MEDIA_CONNECT_STATUS
         case 0x00010106: return bytes<u32>(i.mtu);                   // OID_GEN_MAXIMUM_FRAME_SIZE
+        case 0x0001010C: return std::string("PNT", 4);               // OID_GEN_VENDOR_ID: three bytes of the maker, one of the card
         case 0x00020101: case 0x00020102: return bytes<u64>(0);      // OID_GEN_XMIT_OK, RCV_OK
         case 0x01010101: case 0x01010102:                            // OID_802_3_PERMANENT_ADDRESS, CURRENT_ADDRESS
             return std::string(reinterpret_cast<const char*>(kHiddenMac), 6);
@@ -107,20 +108,21 @@ NTSTATUS ndis_ioctl(const File& f, u32 code, u64 in, u32 in_len, u64 out, u32 ou
     const std::vector<Interface> all = adapters();
     auto i = std::find_if(all.begin(), all.end(), [&](const Interface& x) { return x.type == type; });
     if (i == all.end()) return 0xC000000E;  // STATUS_NO_SUCH_DEVICE
-    if ((code != kQueryGlobal && code != kQueryAll && code != kQuerySelected) || in_len < 4) {
+    if ((code != kQueryGlobal && code != kQuerySelected && code != kQuerySelected2) || in_len < 4) {
         PN_REFUSED("[ndis] adapter request %x (%u bytes) not supported", code, in_len);
         return st::INVALID_DEVICE_REQUEST;
     }
+    const bool selected = code == kQuerySelected || code == kQuerySelected2;
     std::string answer;
-    for (u32 k = 0; k < (code == kQuerySelected ? in_len / 4 : 1); ++k) {
+    for (u32 k = 0; k < (selected ? in_len / 4 : 1); ++k) {
         const u32 oid = gp<u32>(in)[k];
         std::string v = query(*i, oid);
         if (v.empty()) {
             PN_REFUSED("[ndis] OID %x is not known", oid);
-            if (code == kQuerySelected) continue;
+            if (selected) continue;
             return kInvalidOid;
         }
-        if (code == kQuerySelected) answer += bytes(oid) + bytes(static_cast<u32>(v.size()));
+        if (selected) answer += bytes(oid) + bytes(static_cast<u32>(v.size()));
         answer += v;
     }
     info = std::min<u64>(answer.size(), out_len);

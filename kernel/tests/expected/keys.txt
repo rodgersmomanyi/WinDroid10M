@@ -7,4 +7,7 @@ new below it: O:S-1-5-21-*G:S-1-5-21-*D:AI(A;CIID;KA;;;SY)(A;CIID;KR;;;WD)
 the test's key: saved 0, loaded 0, the same again
 a large one: saved 0, loaded 0, the same again
 impersonating: 0, 1, 0
+triggers of SensorService: some, numbered from 0 on
+triggers of EFS: some, numbered from 0 on
+triggers of bssvc: some, numbered from 0 on
 [exit 0]

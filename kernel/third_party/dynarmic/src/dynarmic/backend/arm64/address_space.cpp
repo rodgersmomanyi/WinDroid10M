@@ -6,6 +6,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#ifdef __linux__
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 #include <mcl/bit_cast.hpp>
 
@@ -128,6 +132,25 @@ void AddressSpace::ClearCache() {
     accesses.clear();
     leaving.clear();
     code.set_offset(prelude_info.end_of_prelude);
+}
+
+// PocketNT: for an app that is suspended.
+size_t AddressSpace::ReleaseCacheMemory() {
+    const size_t used = GetUsedSize();
+    const size_t prelude = static_cast<size_t>(prelude_info.end_of_prelude);
+    if (used <= prelude + (64u << 10)) return 0;
+    ClearCache();
+#ifdef __linux__
+    const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+    const size_t start = (prelude + page - 1) & ~(page - 1);
+    if (start >= code_cache_size) return 0;
+    const size_t len = (code_cache_size - start) & ~(page - 1);
+    if (!len) return 0;
+    if (madvise(reinterpret_cast<u8*>(mem.ptr()) + start, len, MADV_DONTNEED) != 0) return 0;
+    return used - prelude;
+#else
+    return 0;
+#endif
 }
 
 void AddressSpace::DumpDisassembly() const {

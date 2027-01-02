@@ -48,8 +48,11 @@ namespace {
 
 struct Slot {
     std::atomic<u32> seq;    // changed when something this process may wait for did
+    std::atomic<u32> bridge;  // twice the Linux pid of whose slot it is, and one more while its bridge_loop() is parked on seq
     std::atomic<u32> mail;   // the same for messages of ports, whose readers look for themselves
     std::atomic<u32> readers;
+    std::atomic<u32> state_news;  // shared non-ALPC state changed
+    std::atomic<u32> alpc_news;   // an ALPC port got a message or disconnected
     i32 host_pid;
     Cell* process;
     std::atomic<u32> key_news;     // it has to look at the registry's journal
@@ -65,6 +68,7 @@ struct State {
     ShmLock lock{LOCK_KE};
     Slot slots[kMaxProcesses];
     Cell* cells = nullptr;
+    Cell* mutants = nullptr;
     smap<sstring, Cell*> names;
     smap<sstring, std::basic_string<char, std::char_traits<char>, ShmAlloc<char>>> directories;  // with their security
     smap<sstring, sstring> shadows;
@@ -95,6 +99,11 @@ Cell* new_cell(ObjType t) {
     c->next = s.cells;
     if (s.cells) s.cells->prev = c;
     s.cells = c;
+    if (t == ObjType::Mutant) {
+        c->mnext = s.mutants;
+        if (s.mutants) s.mutants->mprev = c;
+        s.mutants = c;
+    }
     return c;
 }
 
@@ -125,6 +134,11 @@ void drop(Cell* c, u64 bits) {
     if (c->prev) c->prev->next = c->next;
     else s.cells = c->next;
     if (c->next) c->next->prev = c->prev;
+    if (c->type == ObjType::Mutant) {
+        if (c->mprev) c->mprev->mnext = c->mnext;
+        else s.mutants = c->mnext;
+        if (c->mnext) c->mnext->mprev = c->mprev;
+    }
     if (c->port) alpc_port_gone(c->port);
     if (c->block) shm_free(c->block);
     if (c->dcomp) dcomp::cell_gone(c);
@@ -203,18 +217,43 @@ void unlock() { state().lock.unlock(); }
 bool locked() { return session_has(SLOT_KE) && state().lock.mine(); }
 u64 my_slot_bit() { return g_slot < 0 ? 0 : 1ull << g_slot; }
 
+static void wake_bridge(Slot& s) {
+    // Dekker store-load ordering with bridge_loop() so we skip FUTEX_WAKE when it is awake. All are woken: the thread of the
+    // process that had the slot before may still be parked there, too, until that process is gone.
+    s.seq.fetch_add(1, std::memory_order_seq_cst);
+    if (s.bridge.load(std::memory_order_seq_cst) & 1) futex(&s.seq, FUTEX_WAKE, 0x7FFFFFFF);
+}
+
 void wake_holders(u64 slots) {
     slots &= ~my_slot_bit();
     State& s = state();
     while (slots) {
         int i = __builtin_ctzll(slots);
         slots &= slots - 1;
-        s.slots[i].seq.fetch_add(1);
-        futex(&s.slots[i].seq, FUTEX_WAKE, 0x7FFFFFFF);
+        s.slots[i].state_news.store(1, std::memory_order_release);
+        wake_bridge(s.slots[i]);
     }
 }
 
 void changed(Cell* c) { wake_holders(c->holders); }
+
+void alpc_changed(Cell* c) {
+    u64 slots = c->holders & ~my_slot_bit();
+    State& s = state();
+    while (slots) {
+        int i = __builtin_ctzll(slots);
+        slots &= slots - 1;
+        s.slots[i].alpc_news.store(1, std::memory_order_release);
+        wake_bridge(s.slots[i]);
+    }
+}
+
+void alpc_changed_here() {
+    if (g_slot < 0) return;
+    Slot& me = state().slots[g_slot];
+    me.alpc_news.store(1, std::memory_order_release);
+    wake_bridge(me);
+}
 
 static void ring(Slot& s) {
     s.mail.fetch_add(1);
@@ -422,8 +461,8 @@ void release(Cell* c) {
 void thread_ended(u64 tid) {
     Guard g;
     u64 wake = 0;
-    for (Cell* c = state().cells; c; c = c->next)
-        if (c->type == ObjType::Mutant && c->owner == tid) {
+    for (Cell* c = state().mutants; c; c = c->mnext)
+        if (c->owner == tid) {
             c->owner = 0;
             c->recursion = 0;
             c->abandoned = true;
@@ -456,8 +495,7 @@ void tell_key_watchers(const std::vector<u32>& marks) {
         auto has = [&](u32 bit) { return s.key_filter[bit % KeyFilter::kBits / 64] >> bit % 64 & 1; };
         if (!marks.empty() && std::none_of(marks.begin(), marks.end(), [&](u32 m) { return has(m) && has(m >> 16); })) continue;
         s.key_news = 1;
-        s.seq.fetch_add(1);  // its bridge_loop() looks at this
-        futex(&s.seq, FUTEX_WAKE, 0x7FFFFFFF);
+        wake_bridge(s);
     }
 }
 
@@ -473,8 +511,7 @@ void tell_oplock_holders() {
     for (Slot& s : state().slots) {
         if (!s.oplocks) continue;
         s.oplock_news = 1;
-        s.seq.fetch_add(1);  // its bridge_loop() looks at this
-        futex(&s.seq, FUTEX_WAKE, 0x7FFFFFFF);
+        wake_bridge(s);
     }
 }
 
@@ -558,6 +595,8 @@ void attach(u64 parent_pid) {
     if (g_slot < 0) fatal("too many processes in the session");
     Slot& me = s.slots[g_slot];
     me.waits_for_keys = me.key_news = me.oplocks = me.oplock_news = 0;  // of who had the slot before
+    me.state_news = me.alpc_news = 0;
+    me.bridge = static_cast<u32>(getpid()) * 2;
     me.host_pid = getpid();
     Cell* c = new_cell(ObjType::Process);
     c->pid = static_cast<u64>(getpid()) * 8;
@@ -585,11 +624,17 @@ void critical_thread_ended(u64 tid, u32 status) {
     critical_end(*p, tid, status);
 }
 
+static bool thread_of(i32 host_pid, u64 tid) {
+    const u64 who = static_cast<u64>(host_pid) << 32 | tid / 8;
+    const ThreadRecord* all = thread_records();
+    return std::any_of(all, all + kThreadRecords, [&](const ThreadRecord& r) { return r.who.load(std::memory_order_relaxed) == who; });
+}
+
 // Takes from a process what it has; lock held. Its slot is free afterwards.
 static void take_all(int slot, u32 status) {
     State& s = state();
     Slot& its = s.slots[slot];
-    const u64 bit = 1ull << slot, pid = static_cast<u64>(its.host_pid) * 8;
+    const u64 bit = 1ull << slot;
     u64 wake = 0;
     if (its.process) {
         if (its.process->kept.critical || its.process->kept.critical_threads) critical_end(*its.process, 0, status);
@@ -597,16 +642,20 @@ static void take_all(int slot, u32 status) {
         its.process->ended = true;
         leave_jobs(its.process);
     }
+    // What its threads have, also without a handle to it. Linux knows nothing of the threads of one that was killed: their
+    // records do.
+    for (Cell* c = s.mutants; c; c = c->mnext)
+        if (c->owner && thread_of(its.host_pid, c->owner)) {
+            c->owner = 0;
+            c->recursion = 0;
+            c->abandoned = true;
+            wake |= c->holders;
+        }
     for (Cell *c = s.cells, *next; c; c = next) {
         // What goes with this one (the messages of a port, with the handles in them) may take others along, but not the next.
         next = c->next;
         if (next) ++next->in_flight;
         const bool mine = c->holders & bit;
-        if (mine && c->type == ObjType::Mutant && c->owner && process_of_thread(c->owner) == pid) {
-            c->owner = 0;
-            c->recursion = 0;
-            c->abandoned = true;
-        }
         if (mine) wake |= c->holders;
         if (mine || (!c->holders && !c->in_flight.load())) drop(c, bit);
         if (next) --next->in_flight;
@@ -644,8 +693,7 @@ bool end_process(i32 host_pid, u32 status) {
     p->end_by = now_ms() + 5000;
     // Its bridge_loop() looks at this.
     Slot& s = state().slots[i];
-    s.seq.fetch_add(1);
-    futex(&s.seq, FUTEX_WAKE, 0x7FFFFFFF);
+    wake_bridge(s);
     return true;
 }
 
@@ -1134,15 +1182,30 @@ void bridge_loop(std::atomic<u32>* seq) {
                 exit_process(status);
             }).detach();
         }
-        {
+        const int slot = g_slot;
+        const bool alpc_hit = slot >= 0 && state().slots[slot].alpc_news.exchange(0);
+        const bool state_hit = slot >= 0 && state().slots[slot].state_news.exchange(0);
+        if (alpc_hit || state_hit) {
             std::lock_guard lk(wait_mutex());
-            alpc_announce();
-            wake_shared();
+            if (alpc_hit) alpc_announce();
+            if (state_hit) wake_shared();
+            else if (alpc_hit) wake_shared_ports();
         }
-        dxgk::look_again();
-        if (const int slot = g_slot; slot >= 0 && state().slots[slot].key_news.exchange(0)) look_at_told_keys();
-        if (const int slot = g_slot; slot >= 0 && state().slots[slot].oplock_news.exchange(0)) look_at_oplocks();
-        while (seq->load() == seen) futex(seq, FUTEX_WAIT, seen);
+        if (state_hit) dxgk::look_again();
+        if (slot >= 0 && state().slots[slot].key_news.exchange(0)) look_at_told_keys();
+        if (slot >= 0 && state().slots[slot].oplock_news.exchange(0)) look_at_oplocks();
+        if (slot >= 0) {
+            // Only while the slot is this process's: after detach() the next one may have it, and its mark is not ours to change.
+            std::atomic<u32>& bridge = state().slots[slot].bridge;
+            const u32 awake = static_cast<u32>(getpid()) * 2;
+            u32 was = awake;
+            bridge.compare_exchange_strong(was, awake + 1);
+            while (seq->load(std::memory_order_seq_cst) == seen) futex(seq, FUTEX_WAIT, seen);
+            was = awake + 1;
+            bridge.compare_exchange_strong(was, awake);
+        } else {
+            while (seq->load() == seen) futex(seq, FUTEX_WAIT, seen);
+        }
     }
 }
 

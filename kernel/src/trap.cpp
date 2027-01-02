@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <cstdio>
+#include <malloc.h>
 #include <string>
 #include <semaphore.h>
 #include <vector>
@@ -754,6 +755,18 @@ void freeze_threads() {
     if (!frozen) return wake_waiters();
     for (auto& th : all)
         if (th.get() != t_self && !stop_thread(*th, lk, 1000)) PN_INFO("[thread] %llu does not stop", (unsigned long long)th->tid);
+    lk.unlock();
+    // Whoever stopped holds neither a translator nor one of our locks, and who is still in a call gives them back.
+    wow::trim_jit();
+#if defined(M_PURGE_ALL)
+    if (!mallopt(M_PURGE_ALL, 0)) {
+#ifdef M_PURGE
+        mallopt(M_PURGE, 0);
+#endif
+    }
+#elif defined(M_PURGE)
+    mallopt(M_PURGE, 0);
+#endif
 }
 
 static bool current_context(Thread& th, Context& out) {
@@ -818,9 +831,19 @@ void terminate_thread(const std::shared_ptr<Thread>& th, u32 status) {
     ke::thread_ended(th->tid);
 }
 
+// A call of the kernel's own that Android's filter for apps does not let through; each version has another list. It fails as on a
+// Linux without it, and the kernel goes on with what it does then.
+static void not_allowed(ucontext_t* uc) {
+    static std::atomic<u64> said[8];
+    const u32 nr = static_cast<u32>(uc->uc_mcontext.regs[8]);
+    if (nr >= 512 || !(said[nr / 64].fetch_or(1ull << nr % 64) >> nr % 64 & 1)) logf("[trap] Android does not allow an app the system call %u", nr);
+    uc->uc_mcontext.regs[0] = static_cast<u64>(-ENOSYS);
+}
+
 static void on_sigsys(int, siginfo_t* si, void* ucv) {
     ENTER_HOST();
     auto* uc = static_cast<ucontext_t*>(ucv);
+    if (host_pc(uc->uc_mcontext.pc - 4)) return not_allowed(uc);
     if (t_self) t_self->in_call.store(uc);
     const u32 nr = (*gp<u32>(uc->uc_mcontext.pc - 4) >> 5) & 0xFFFF;
     call_begins(nr);
@@ -838,9 +861,32 @@ static void on_sigsys(int, siginfo_t* si, void* ucv) {
     if (t_self && t_self->control.load()) obey(t_self, uc);
 }
 
+static std::atomic<u32> g_barrier{0};  // the last one that was asked for
+
+// What membarrier() does, for an Android or a Linux that does not have it (Android 8 and 9, Linux before 4.14): every thread that runs
+// its program is interrupted, and passes a barrier in the handler. One in a call has passed one when it is seen to be there.
+bool barrier_in_all() {
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);  // what the caller wrote comes before the look at where the others are
+    const u32 mine = g_barrier.fetch_add(1) + 1;
+    bool all = true;
+    for (auto& th : live_threads()) {
+        if (th.get() == t_self || th->remote) continue;
+        auto done = [&] { return th->exited || !th->started || th->in_call.load() || static_cast<i32>(th->barrier.load() - mine) >= 0; };
+        for (int i = 0; i < 1000 && !done(); ++i) {
+            if (i % 100 == 0 && syscall(SYS_tkill, static_cast<pid_t>(th->tid / 8), SIGUSR1) != 0) break;
+            i < 50 ? static_cast<void>(sched_yield()) : static_cast<void>(usleep(100));
+        }
+        all &= done();
+    }
+    return all;
+}
+
 static void on_stop(int, siginfo_t*, void* ucv) {
     ENTER_HOST();
     auto* uc = static_cast<ucontext_t*>(ucv);
+    const u32 barrier = g_barrier.load();
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (t_self) t_self->barrier.store(barrier);
     if (wow::active() && wow::stopping()) return;
     // Code of the kernel that is not in our file (dcomp/) is in a call as well.
     bool in_program = !host_pc(uc->uc_mcontext.pc) && !(t_self && t_self->in_call.load());

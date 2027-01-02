@@ -77,5 +77,11 @@ void start(void) {
     line("W 1\n");
     news(h), news(h), news(h);
     say("on again: %u %u %u\n", radio(h, 0), radio(h, 1), radio(h, 2));
+    line("W 0\n");
+    news(h), news(h), news(h);
+    // As WlanSvc does it at its start, when it was on in the last session. It is off in Android, so it does not stay on.
+    set(h, 0x12C334, 1), set(h, 0x12C1D4, 1);
+    news(h), news(h);
+    say("on by itself: %u %u %u\n", radio(h, 0), radio(h, 1), radio(h, 2));
     ExitProcess(0);
 }

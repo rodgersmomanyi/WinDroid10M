@@ -343,7 +343,7 @@ Port* queue_port(AlpcMessage* m) { return m->to_server ? m->client->connection :
 
 void wake(Port* p) {
     if (!p || !p->cell) return;
-    ke::changed(p->cell);
+    ke::alpc_changed(p->cell);
     ke::mail(p->cell);
 }
 // The same when only a thread that waits for this very answer can care.
@@ -352,11 +352,12 @@ void wake_reader(Port* p) {
 }
 
 void stand_in_receive(AlpcMessage* m);
-void coordinator_receive(AlpcMessage* m);
+bool coordinator_receive(AlpcMessage* m);
 
-// Gives a message to the side it is for. The caller wakes this process's own waiters after.
-void deliver(AlpcMessage* m) {
-    if (!m->to_server && m->client->stand_in) return stand_in_receive(m);
+// Gives a message to the side it is for. Returns true if a local port queue changed: then the caller has to see to it that
+// this process hears of it, by wake_self() or alpc_changed_here(), since nobody else tells its completion ports.
+bool deliver(AlpcMessage* m) {
+    if (!m->to_server && m->client->stand_in) { stand_in_receive(m); return false; }
     if (m->to_server && m->client->pdc) return coordinator_receive(m);
     if (m->waited[m->to_server]) {
         m->arrived = true;
@@ -364,19 +365,20 @@ void deliver(AlpcMessage* m) {
         if (p) p->answers++;
         wake_reader(p);
         wake_reader(m->to_server ? m->client->connection : nullptr);
-        return;
+        return false;
     }
     Port* p = queue_port(m);
     if (!p || !p->cell) {  // nobody is there
         if (m->waited[!m->to_server]) m->failed = true;
         else destroy(m);
-        return;
+        return false;
     }
     unqueue(m);
     p->queue.push_back(m);
     m->queued = p;
     p->arrivals++;
     wake(p);
+    return (p->cell->holders & ke::my_slot_bit()) != 0;
 }
 
 AlpcMessage* new_message(Port* client, bool to_server) {
@@ -412,7 +414,7 @@ void stand_in_send(Port* p, std::vector<u8> d) {
     std::memset(d.data(), 0, pm::Size);
     std::memcpy(d.data(), &lengths, 4);
     m->data.assign(d.begin(), d.end());
-    deliver(m);
+    if (deliver(m)) ke::alpc_changed_here();
 }
 
 void set32(std::vector<u8>& d, u32 at, u32 v) { std::memcpy(d.data() + at, &v, 4); }
@@ -482,7 +484,7 @@ u32 type = get32(m, pm::Size), result = get32(m, type == LRPC_RESPONSE ? 104 : p
 }
 
 // What a client of the power dependency coordinator sends is answered on the spot.
-void coordinator_receive(AlpcMessage* m) {
+bool coordinator_receive(AlpcMessage* m) {
     m->to_server = false;
     if (m->type == LPC_CONNECTION_REQUEST) {
         m->type = LPC_CONNECTION_REPLY;
@@ -491,10 +493,10 @@ void coordinator_receive(AlpcMessage* m) {
     } else {
         if (m->waited[0]) m->failed = true;
         else destroy(m);
-        return;
+        return false;
     }
     m->final = true;
-    deliver(m);
+    return deliver(m);
 }
 
 void announce_close(Port* client, bool to_server) {
@@ -507,7 +509,7 @@ void announce_close(Port* client, bool to_server) {
     d[1] = pm::Size;
     m->pid = client->pid;
     m->tid = client->tid;
-    deliver(m);
+    if (deliver(m)) ke::alpc_changed_here();
 }
 
 // A request that will have no answer goes back to a client that does not stand and wait for it: only with that does rpcrt4
@@ -521,7 +523,7 @@ void give_back(AlpcMessage* m) {
     m->final = true;
     m->data.assign(pm::Size, 0);
     m->data[pm::TotalLength] = pm::Size;
-    deliver(m);
+    if (deliver(m)) ke::alpc_changed_here();
 }
 
 // Ends a connection: what waits for the other side fails.
@@ -564,10 +566,10 @@ void drop_views(Port* p) {
 
 std::shared_ptr<PortObject> port_of(u64 h, NTSTATUS& s) { return ref_as<PortObject>(h, ObjType::Port, s); }
 
-// After a change under the lock: this process's own threads.
+// After a change under the lock: this process's own threads waiting on ALPC ports.
 void wake_self() {
     alpc_announce();
-    wake_shared();
+    wake_shared_ports();
 }
 
 std::shared_ptr<Object> make_port(Port* p) {
@@ -622,6 +624,9 @@ public:
     }
     operator u64() const { return at_; }
     u64 size() const { return size_at_; }
+    void back_id() {
+        if (theirs_) gp<u32>(theirs_)[4] = *gp<u32>(at_ + pm::MessageId);
+    }
     void back(NTSTATUS s) {
         if (!theirs_) return;
         if (size_ && (s == st::SUCCESS || s == st::BUFFER_TOO_SMALL)) *gp<u64>(size_) = wide_size_ - std::min<u64>(wide_size_, kLess);
@@ -1029,8 +1034,9 @@ void dump(Port* p, const u8* d, size_t n) {
     }
 }
 
-// Sends a message or an answer. wait_id gets the identity of one that the caller waits for.
-NTSTATUS send_message(Port* p, u32 flags, u64 send, u64 attrs, u32& wait_id) {
+// Sends a message or an answer. wait_id gets the identity of one that the caller waits for. numbered() is called once
+// `send` and `attrs` have it, before anyone can answer.
+NTSTATUS send_message(Port* p, u32 flags, u64 send, u64 attrs, u32& wait_id, const std::function<void()>& numbered = {}) {
     int side = p->kind != Port::Client;
     Outgoing o;
     NTSTATUS s = gather(send, attrs, p->level, o);
@@ -1079,8 +1085,9 @@ NTSTATUS send_message(Port* p, u32 flags, u64 send, u64 attrs, u32& wait_id) {
         *gp<u32>(a + 0x14) = m->id;
         *gp<u32>(a + 0x18) = 0;
     }
-    deliver(m);
-    wake_self();
+    if (numbered) numbered();
+    const bool local = deliver(m);
+    if (local) wake_self();
     return st::SUCCESS;
 }
 
@@ -1453,12 +1460,24 @@ void alpc_port_gone(Port* p) {
     unref(p);
 }
 
+std::vector<std::weak_ptr<PortObject>>& completion_ports() {  // guarded by wait_mutex()
+    static auto* v = new std::vector<std::weak_ptr<PortObject>>;
+    return *v;
+}
+
 void alpc_announce() {
+    auto& list = completion_ports();
+    if (list.empty()) return;
     Guard g;
-    for (auto& o : ke::local_ports()) {
-        auto* p = static_cast<PortObject*>(o.get());
-        if (!p->port || !p->completion) continue;
+    for (size_t i = 0; i < list.size();) {
+        auto p = list[i].lock();
+        if (!p || !p->port || !p->completion) {
+            list[i] = std::move(list.back());
+            list.pop_back();
+            continue;
+        }
         for (; p->announced != p->port->arrivals; ++p->announced) iocp_post(p->completion.get(), p->key, 0, 0, 0);
+        ++i;
     }
 }
 
@@ -1472,6 +1491,8 @@ void alpc_closed(const std::shared_ptr<Object>& o) {
     if (!p->completion) return;
     iocp_forget(p->completion.get(), p->key);
     completion = std::move(p->completion);
+    auto& list = completion_ports();
+    std::erase_if(list, [&](const std::weak_ptr<PortObject>& w) { auto sp = w.lock(); return !sp || sp.get() == p; });
 }
 
 void alpc_deferred(u64 work) {
@@ -1483,7 +1504,14 @@ void alpc_deferred(u64 work) {
         const MessageCopy out(*gp<u64>(work), 0, flags, true);  // that of a 32-bit program is one, here too
         flags &= ~(kFrom32 | kWideHeader);
         s = send_message(po->port, flags, out, 0, id);
-        count_promised(po->port, flags);
+        // Who waits for this one closes the port next, and the name has to go with it: so this thread lets go of the port first.
+        std::lock_guard lk(wait_mutex());
+        Guard g;
+        if (flags & ALPC_MSGFLG_TRACK_PORT_REFERENCES) {
+            ++po->port->promised;
+            ke::mail_self();
+        }
+        po.reset();
     }
     if (!nt_success(s)) PN_INFO("[alpc] a worker's last message was not sent: %08x", s);
 }
@@ -1630,7 +1658,8 @@ NTSYS(NtAlpcAcceptConnectPort) {
                        MessageAttributes(c.arg(7), narrow), c.flag(8), false, narrow);
 }
 
-NTSTATUS alpc_exchange(Call& c, u64 h, u32 flags, u64 send, u64 send_attrs, u64 recv, u64 len_ptr, u64 recv_attrs, u64 timeout) {
+NTSTATUS alpc_exchange(Call& c, u64 h, u32 flags, u64 send, u64 send_attrs, u64 recv, u64 len_ptr, u64 recv_attrs, u64 timeout,
+                       const std::function<void()>& numbered) {
     NTSTATUS s;
     auto po = port_of(h, s);
     if (!po) return s;
@@ -1644,7 +1673,7 @@ NTSTATUS alpc_exchange(Call& c, u64 h, u32 flags, u64 send, u64 send_attrs, u64 
     u32 wait_id = 0;
     int side = p->kind != Port::Client;  // 1: we are the server
     if (send) {
-        s = send_message(p, flags, send, send_attrs, wait_id);
+        s = send_message(p, flags, send, send_attrs, wait_id, numbered);
         count_promised(p, flags);
         if (!nt_success(s)) return s;
     }
@@ -1727,7 +1756,9 @@ NTSYS(NtAlpcSendWaitReceivePort) {
     const u32 flags = c.arg32(1);
     MessageCopy out(c.arg(2), 0, flags, true), in(c.arg(4), c.arg(5), flags, false);
     MessageAttributes sent(c.arg(3), flags & kFrom32), received(c.arg(6), flags & kFrom32);
-    NTSTATUS s = alpc_exchange(c, c.arg(0), flags & ~(kFrom32 | kWideHeader), out, sent, in, in.size(), received, c.arg(7));
+    // The number is in a 32-bit program's own memory as early as in a 64-bit one's, not only after the wait for an answer.
+    const auto numbered = [&] { out.back_id(), sent.back(ATTR_CONTEXT); };
+    NTSTATUS s = alpc_exchange(c, c.arg(0), flags & ~(kFrom32 | kWideHeader), out, sent, in, in.size(), received, c.arg(7), numbered);
     sent.back(ATTR_SECURITY);  // it may have asked for a context
     in.back(s);
     if (s == st::SUCCESS && c.arg(4)) received.back();
@@ -1793,6 +1824,9 @@ NTSYS(NtAlpcSetInformation) {
             Guard g;
             po->completion = port;
             po->key = *gp<u64>(info);
+            auto& list = completion_ports();
+            if (std::none_of(list.begin(), list.end(), [&](const std::weak_ptr<PortObject>& w) { return w.lock().get() == po.get(); }))
+                list.push_back(po);
             PN_TRACE("    arrivals go to %llx with key %llx", (unsigned long long)*gp<u64>(info + 8), (unsigned long long)po->key);
             // What already waits in the queue counts too.
             if (po->port) po->announced = po->port->arrivals - static_cast<u32>(po->port->queue.size());

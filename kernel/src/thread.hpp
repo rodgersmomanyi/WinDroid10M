@@ -72,6 +72,7 @@ struct Thread : Object {
     u32 ending_status = 0;
     std::atomic<ucontext_t*> in_call{nullptr};  // of the system call it is in
     ucontext_t* halted = nullptr;               // of where it is suspended
+    std::atomic<u32> barrier{0};                // the last one that it has passed (barrier_in_all)
     std::unique_ptr<Context> set_context;       // to go on with instead
     bool started = true;                        // false until a thread created here first runs
     Context first{};                            // what it starts with
@@ -210,6 +211,7 @@ void stop_other_threads();
 bool process_ending();               // and this is not the thread that ends it
 [[noreturn]] void park_thread();     // for the rest of the process's life
 std::vector<std::shared_ptr<Thread>> live_threads();  // ordered by thread id
+bool barrier_in_all();  // every thread of the process passes a memory barrier; false if one did not in 100 ms
 
 // When an NT timeout ends (null: never, negative: relative, else absolute; 100 ns). False if it never does.
 bool deadline_of(u64 timeout_ptr, std::chrono::steady_clock::time_point& out);

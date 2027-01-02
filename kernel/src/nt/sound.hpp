@@ -3,6 +3,7 @@
 #pragma once
 #include "../nt.hpp"
 #include "../registry.hpp"
+#include "devices.hpp"
 
 namespace pn {
 
@@ -12,6 +13,8 @@ constexpr char16_t kClass[] = u"{5B6C2F5E-2C1B-4E0B-9C5A-7B1D9E1F4A10}";
 }  // namespace speaker
 
 bool speaker_is_on_the_drive();
+// A device that brings its own endpoint: `plugin` is the class that Windows' audio service loads for it.
+void announce_endpoint_plugin(const std::u16string& id, const devices::Guid& plugin, bool records);
 void sound_init();       // in a session's first process, when the registry is there
 void sound_host_init();  // in the host
 bool sound_plays();

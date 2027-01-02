@@ -2,10 +2,12 @@ package run.w10m.app
 
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
@@ -15,15 +17,13 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
-import android.view.Display
+import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.Surface
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.view.WindowInsets
-import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
@@ -38,22 +38,25 @@ import tech.rtmhd.windroid10m.tools.ClipboardSync
 import tech.rtmhd.windroid10m.ui.QuickDockSheet
 import tech.rtmhd.windroid10m.web.ChromiumDockOverlay
 
-/** The screen of Windows; before it is there, how far it is; and the Menu button over both. */
+/** The screen of Windows; before it is there, how far it is; and the button for the settings over both. */
 class MainActivity : Activity() {
     private lateinit var session: Session
     private lateinit var updater: AppUpdater
     private lateinit var screen: Screen
+    private lateinit var viewport: FrameLayout
     private lateinit var root: FrameLayout
     private lateinit var chromeLayer: FrameLayout
     private lateinit var chromiumDock: ChromiumDockOverlay
     private lateinit var quickDock: QuickDockSheet
     private lateinit var panel: Panel
 
-    /** The same in black: Windows starts in black whatever its colours are, and nothing is to flash before that. */
-    private lateinit var black: Panel
-    private lateinit var dark: Look
+    /** Cover any remaining frame from a previous session until Windows paints its first one. */
+    private lateinit var black: View
     private lateinit var guide: Guide
+
+    /** The settings' button at the top, where Windows is not there, and that beside Windows' keys. */
     private lateinit var menu: ImageView
+    private lateinit var gear: Gear
     private lateinit var dockBtn: TextView
     private lateinit var fpsBadge: TextView
     private lateinit var look: Look
@@ -69,7 +72,16 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) byIcon(intent)
+        // Android has a task of its own for the home screen, and would make a second page beside the one in it.
+        if (Home.held(this) && !intent.hasCategory(Intent.CATEGORY_HOME)) {
+            startActivity(Home.windows(this))
+            atOnce()
+            return finish()
+        }
         session = Session.get(this)
+        // The other way round: Windows was opened before it became the home screen, or is it no more.
+        (session.page as? MainActivity)?.takeIf { !it.isFinishing && !it.isDestroyed }?.finish()
         updater = AppUpdater.get(this)
         updater.onAppStart()
 
@@ -120,10 +132,7 @@ class MainActivity : Activity() {
                 startActivity(Intent(this@MainActivity, StoreHubActivity::class.java))
             },
             onMinimizedToWindows = {
-                window.insetsController?.apply {
-                    if (session.state == Session.State.Running) hide(WindowInsets.Type.systemBars())
-                    else show(WindowInsets.Type.systemBars())
-                }
+                Bars.hide(window, session.state == Session.State.Running)
                 placeMenu()
             },
             onCoherenceChanged = {
@@ -163,39 +172,53 @@ class MainActivity : Activity() {
                 if (chromiumDock.isShowing) chromiumDock.minimizeToWindows()
             },
         )
+        viewport = FrameLayout(this).apply {
+            addView(screen, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
+        }
         root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
-            addView(screen, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
+            addView(viewport, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             addView(chromeLayer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             addView(chromiumDock, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             addView(quickDock, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-            setOnApplyWindowInsetsListener { _, insets ->
-                bars = insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
+            setOnApplyWindowInsetsListener { v, insets ->
+                bars = Bars.top(v, insets)
                 placeMenu()
                 insets
             }
         }
+        // Not at once: Android forgets a view that gets another size while the others are being placed.
         screen.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            placeMenu()
-            updateCoherenceBounds()
+            root.post {
+                placeMenu()
+                updateCoherenceBounds()
+            }
         }
         setContentView(root)
         pages()
-        window.insetsController?.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
 
         session.page = this
         screen.onSeen = { yes ->
-            if (yes) applyDisplayRefreshRate()
+            surfaceReady = yes
+            applyDisplayRefreshRate()
             // The page before this one can lose its surface after this one has got its own; Windows would stop drawing.
             if (session.page === this) session.seen(yes)
+            updateSensors()
         }
-        screen.onTouch = { ms, fingers -> session.link?.touch(ms, fingers) }
+        screen.onTouch = { ms, fingers ->
+            if (session.state == Session.State.Running) session.link?.touch(ms, fingers)
+        }
+        screen.onPull = { from -> if (from * look.shape.width <= Keys.HIGH * look.shape.unit) session.keys.swiped() }
+        session.onKeys = ::placeMenu
         session.onNewFrame = { f, part ->
             screen.show(f, part)
             if (session.windows.showFps) countHudFrame()
         }
         session.frame?.let { screen.show(it) }
-        session.onState = ::show
+        session.onState = {
+            show(it)
+            updateSensors()
+        }
         session.onNewColors = { show(session.state) }
         session.onOpenWebApp = { appId, url ->
             runOnUiThread {
@@ -231,17 +254,25 @@ class MainActivity : Activity() {
         volumeControlStream = android.media.AudioManager.STREAM_MUSIC
         session.onSoundHint = { h ->
             val text = when (h) {
-                Sound.Hint.ANDROID_IS_SILENT -> R.string.sound_android_is_silent
                 Sound.Hint.ANOTHER_APP_PLAYS -> R.string.sound_another_app_plays
                 Sound.Hint.NO_STREAM -> R.string.sound_no_stream
             }
             runOnUiThread { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
         }
+        root.viewTreeObserver.addOnWindowFocusChangeListener { has ->
+            updateSensors()
+            if (has && !openedInside()) pinAgain()
+        }
         session.camera.onAsk = ::askForCamera
+        session.microphone.onAsk = ::askForMicrophone
         session.wifi.onAsk = ::askForNames
+        session.wifi.onPanel = ::openNetworks
+        session.openAndroidApp = ::openAndroidApp
         applyDisplayRefreshRate()
         updateFpsHud()
         show(session.state)
+        // The language may have changed, which makes this page anew: then the apps have other names.
+        if (session.state == Session.State.Running) session.androidApps.soon(3000)
         handleLaunchExtras(intent)
 
         // For apps that target 36 Android 16 calls nothing else.
@@ -249,12 +280,6 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
-    }
-
-    override fun onNewIntent(intent: Intent?) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleLaunchExtras(intent)
     }
 
     private fun handleLaunchExtras(intent: Intent?) {
@@ -278,11 +303,12 @@ class MainActivity : Activity() {
     private fun pages() {
         look = Look(this)
         chromeLayer.removeAllViews()
-        dark = Look(this, look.colors.copy(light = false))
-        panel = Panel(this, look, session, ::pick) { settings(SettingsActivity.LOGS) }
-        black = Panel(this, dark, session, ::pick) { settings(SettingsActivity.LOGS) }
+        val seen = ::gear.isInitialized && gear.known
+        panel = Panel(this, look, session, ::pick, { startActivity(Intent(this, AppsActivity::class.java)) }) { settings(SettingsActivity.LOGS) }
+        black = View(this).apply { setBackgroundColor(Color.BLACK) }
         guide = Guide(this, look, session.windows.limit, start = { session.start() }, despite = { session.startDespite() })
         menu = look.iconButton(R.drawable.ic_settings, R.string.menu) { settings(null) }
+        gear = Gear(this, look, screen) { settings(null) }.apply { known = seen }
         dockBtn = TextView(this).apply {
             text = "⊞"
             gravity = Gravity.CENTER
@@ -307,13 +333,16 @@ class MainActivity : Activity() {
             marginEnd = look.epx(50)
         })
         chromeLayer.addView(menu, FrameLayout.LayoutParams(look.epx(48), look.epx(48), Gravity.TOP or Gravity.END))
+        chromeLayer.addView(gear, FrameLayout.LayoutParams(0, 0))
         root.requestApplyInsets()
-        Look.bars(this)
+        Bars.under(window)
         updateFpsHud()
     }
 
-    private fun settings(page: String?) =
+    private fun settings(page: String?) {
         startActivity(Intent(this, SettingsActivity::class.java).putExtra(SettingsActivity.FROM_WINDOWS, true).putExtra(SettingsActivity.PAGE, page))
+        atOnce()
+    }
 
     /** Positions ChromiumDockOverlay inside real W10M chrome (between status bar and ← ⊞ 🔍 nav bar) when Coherence Mode is on. */
     private fun updateCoherenceBounds() {
@@ -325,7 +354,7 @@ class MainActivity : Activity() {
             val topPx = (screen.height * w10mTopFrac).toInt().coerceIn(0, screen.height / 3)
             val botPx = (screen.height * w10mBottomFrac).toInt().coerceIn(0, screen.height / 3)
             val h = (screen.height - topPx - botPx).coerceAtLeast(100)
-            chromiumDock.setCoherenceFrame(true, screen.left, screen.top + topPx, screen.width, h)
+            chromiumDock.setCoherenceFrame(true, viewport.left + screen.left, viewport.top + screen.top + topPx, screen.width, h)
         } else {
             chromiumDock.setCoherenceFrame(false, 0, 0, root.width, root.height)
         }
@@ -334,47 +363,165 @@ class MainActivity : Activity() {
     /** Android's bar at the top, or what the camera takes of the screen there. */
     private var bars = 0
 
-    /** Beside Windows, where the phone's screen is longer than that of Windows; over it, and hardly to be seen, where it is not. */
+    /**
+     * Over the app's own pages the settings' button is at the top. With Windows it is one of the keys at the foot, and comes and goes with
+     * them. Only as long as Windows has not shown any, though it is on for a while, it is at the top as well: something may be wrong then.
+     */
     private fun placeMenu() {
         val windows = session.state == Session.State.Running
-        val on = if (session.state == Session.State.Starting) dark else look
-        val free = (root.height - screen.height) / 2
+        val top = if (session.belowBars) bars else 0
+        if (viewport.paddingTop != top) viewport.setPadding(0, top, 0, 0)
+        val free = (root.height - top - screen.height) / 2
         val beside = free >= look.epx(40)
         // Below the camera, if that is in the corner's height and there is room.
-        val menuY = (if (!windows) bars else if (beside) maxOf((free - look.epx(48)) / 2, minOf(bars, free - look.epx(48))) else 0).toFloat()
+        val menuY = (if (!windows) bars else top + (if (beside) maxOf((free - look.epx(48)) / 2, minOf(bars - top, free - look.epx(48))) else 0)).toFloat()
         menu.translationY = menuY
         dockBtn.translationY = menuY
         fpsBadge.translationY = menuY
-        // It is white on black there, whatever Windows' colours are: what is beside Windows' screen is black.
-        val fgTint = if (!windows) on.fore else if (beside) 0xBFFFFFFF.toInt() else Color.WHITE
+        val fgTint = if (!windows) look.fore else if (beside) 0xBFFFFFFF.toInt() else Color.WHITE
         menu.imageTintList = ColorStateList.valueOf(fgTint)
-        menu.background = look.pressed(ColorDrawable(if (windows && !beside) 0x66000000 else 0), if (windows) 0x33FFFFFF else on.part(0.2f))
-        menu.alpha = if (windows && !beside) 0.5f else 1f
         dockBtn.setTextColor(fgTint)
-        dockBtn.background = look.pressed(ColorDrawable(if (windows && !beside) 0x66000000 else 0), if (windows) 0x33FFFFFF else on.part(0.2f))
+        dockBtn.background = ColorDrawable(if (windows && !beside) 0x66000000 else 0)
         dockBtn.alpha = if (windows && !beside) 0.65f else 1f
+        root.removeCallbacks(waited)
+        val wait = session.keysMissing()
+        if (windows && wait > 0) root.postDelayed(waited, wait)
+        val nonClosingVisible = session.state != Session.State.Closing && black.visibility != View.VISIBLE
+        menu.visibility = if (if (windows) wait == 0L else nonClosingVisible) View.VISIBLE else View.GONE
+        dockBtn.visibility = if (nonClosingVisible) View.VISIBLE else View.GONE
+        gear.follow(if (windows) session.keys.place else null, never = session.keys.last == null)
     }
 
+    private val waited = Runnable { placeMenu() }
+
+    /** The picture has its surface. Android takes it away when nothing of the page is to be seen any more, not for a question over it. */
+    private var surfaceReady = false
     private var resumed = false
+
+    override fun onMultiWindowModeChanged(inMultiWindow: Boolean, config: Configuration) {
+        super.onMultiWindowModeChanged(inMultiWindow, config)
+        if (::screen.isInitialized) applyDisplayRefreshRate()
+    }
+
+    /**
+     * Android's own list of networks, in a panel over Windows, or as a page where Android has no such panel. False: it does not open.
+     * Not the panel for the internet: that one is a window of the status bar's, and nobody would tell when it is closed.
+     */
+    private fun openNetworks(): Boolean {
+        if (!resumed || session.state != Session.State.Running || settingsBarred()) return false
+        return listOf(Settings.Panel.ACTION_WIFI, Settings.ACTION_WIFI_SETTINGS).any { runCatching { startActivity(Intent(it)) }.isSuccess }
+    }
+
+    /**
+     * An Android app comes over Windows, which stays as it is. Only for a tap that somebody has just made here.
+     *
+     * While WinDroid is pinned to the screen, Android opens nothing outside of WinDroid's own task. So the app becomes a part of that, if it can be;
+     * WinDroid stays pinned. For the others it is unpinned, for which Android locks a phone that has a screen lock.
+     */
+    private fun openAndroidApp(id: String) {
+        if (!resumed || session.state != Session.State.Running) return
+        if (id == APP_SETTINGS) return settings(null)
+        val pinned = getSystemService(ActivityManager::class.java).lockTaskModeState
+        if (pinned == ActivityManager.LOCK_TASK_MODE_NONE) {
+            session.androidApps.open(this, id)
+            return
+        }
+        if (!session.androidApps.fitsInside(id)) return openUnpinned(id)
+        if (session.androidApps.open(this, id, inside = true)) inside = id to SystemClock.uptimeMillis()
+    }
+
+    /** The app that was opened as a part of the pinned task, and when. */
+    private var inside: Pair<String, Long>? = null
+
+    /**
+     * WinDroid is in front again. If that is at once, the app's first page has only opened another one, in a task of its own, and Android
+     * has refused that without a word to anybody. Then the app is opened the other way: true.
+     */
+    private fun openedInside(): Boolean {
+        val (id, at) = inside ?: return false
+        inside = null
+        if (!resumed || SystemClock.uptimeMillis() - at > AT_ONCE_MS || session.state != Session.State.Running) return false
+        if (getSystemService(ActivityManager::class.java).lockTaskModeState != ActivityManager.LOCK_TASK_MODE_PINNED) return false
+        openUnpinned(id)
+        return true
+    }
+
+    private fun openUnpinned(id: String) {
+        try {
+            if (getSystemService(ActivityManager::class.java).lockTaskModeState != ActivityManager.LOCK_TASK_MODE_PINNED) throw IllegalStateException("managed")
+            stopLockTask()
+        } catch (_: RuntimeException) {
+            return Toast.makeText(this, R.string.pinned_no_apps, Toast.LENGTH_LONG).show()
+        }
+        pinAgain = true
+        if (!session.androidApps.open(this, id)) pinAgain()
+    }
+
+    /**
+     * WinDroid was pinned to the screen until somebody opened an Android app here: Android opens none in the meantime. When they come back
+     * it is pinned again. Android asks each time; after a "no" there it is over.
+     */
+    private var pinAgain = false
+
+    private fun pinAgain() {
+        if (!pinAgain || !resumed || !hasWindowFocus()) return
+        pinAgain = false
+        if (session.state != Session.State.Running || isInMultiWindowMode) return
+        if (getSystemService(ActivityManager::class.java).lockTaskModeState != ActivityManager.LOCK_TASK_MODE_NONE) return
+        try {
+            startLockTask()
+        } catch (e: RuntimeException) { // something else is already coming to the front
+            Log.i(Session.TAG, "pinning again", e)
+            pinAgain = true
+        }
+    }
+
+    private fun byIcon(intent: Intent) {
+        if (intent.hasCategory(Intent.CATEGORY_LAUNCHER)) Session.get(this).opened()
+    }
+
+    /** Android's Home leads here if the user wants it so: then it is Windows' key as well. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        byIcon(intent)
+        handleLaunchExtras(intent)
+        val link = session.link ?: return
+        if (session.state != Session.State.Running || !intent.hasCategory(Intent.CATEGORY_HOME) || intent.getBooleanExtra(Home.AS_IT_IS, false)) return
+        link.key(0x5B, true) // VK_LWIN
+        link.key(0x5B, false)
+    }
 
     override fun onPause() {
         super.onPause()
         resumed = false
+        gear.hide()
         updater.onActivityPaused(this)
+        updateSensors()
     }
 
     override fun onResume() {
         super.onResume()
         resumed = true
+        session.wifi.returned()
         applyDisplayRefreshRate()
         updateFpsHud()
         guide.look()
+        panel.links()
         askForCamera()
+        askForMicrophone()
         askForNames()
         if (session.state == Session.State.Running) {
             ClipboardSync.pushAndroidToWindows(this, session)
         }
         updater.onActivityResumed(this)
+        updateSensors()
+    }
+
+    /** Readings go to Windows only while this page shows it and has the focus. */
+    private fun updateSensors() {
+        if (session.page !== this) return
+        session.sensors.foreground(resumed && hasWindowFocus() && surfaceReady && session.state == Session.State.Running)
     }
 
     private fun updateFpsHud() {
@@ -406,33 +553,43 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Detects the display's max refresh rate and requests the matching high-refresh display mode & Surface rate. */
+    /**
+     * Finds the display's highest rate, for Auto and before the kernel starts, and asks for the chosen rate while Windows runs and is seen.
+     * A question or Android's own bar over Windows does not end that: Windows goes on behind it, and the rate would change to and fro.
+     */
     private fun applyDisplayRefreshRate() {
-        val d: Display = display ?: return
-        val current = d.mode ?: return
-        val sameSize = d.supportedModes.filter {
+        val d = Bars.display(this)
+        val current = d?.mode
+        val modes = if (current == null) emptyList() else d.supportedModes.filter {
             it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight
         }.ifEmpty { listOf(current) }
-        val maxHz = sameSize.maxOf { kotlin.math.round(it.refreshRate).toInt() }.coerceIn(30, 240)
-        session.displayMaxRefreshRate = maxHz
-        val targetHz = session.targetRefreshRate()
-        val chosen = sameSize.minByOrNull { kotlin.math.abs(it.refreshRate - targetHz) } ?: current
-        if (window.attributes.preferredDisplayModeId != chosen.modeId) {
-            window.attributes = window.attributes.apply { preferredDisplayModeId = chosen.modeId }
+        if (modes.isNotEmpty()) {
+            session.displayMaxRefreshRate = modes.maxOf { kotlin.math.round(it.refreshRate).toInt() }.coerceIn(30, 240)
         }
+
+        val active = surfaceReady && !isInMultiWindowMode && session.state == Session.State.Running
+        val hz = if (active && modes.isNotEmpty()) session.targetRefreshRate() else 0
+        val mode = if (hz == 0) 0 else modes.minBy { kotlin.math.abs(it.refreshRate - hz) }.modeId
+        val attrs = window.attributes
+        if (attrs.preferredDisplayModeId != mode) {
+            attrs.preferredDisplayModeId = mode
+            window.attributes = attrs
+        }
+
         val surface = screen.holder.surface
-        if (surface != null && surface.isValid) {
-            runCatching {
-                surface.setFrameRate(
-                    targetHz.toFloat(),
-                    Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
-                    Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS,
-                )
+        if (surfaceReady && surface.isValid) {
+            try {
+                // This is interactive content. Zero clears the previous request on a live surface.
+                if (Build.VERSION.SDK_INT >= 31) surface.setFrameRate(hz.toFloat(), Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                    Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS)
+                else if (Build.VERSION.SDK_INT >= 30) surface.setFrameRate(hz.toFloat(), Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+            } catch (_: IllegalStateException) {
+                // A replacement surface gets the current request in surfaceChanged.
             }
         }
     }
 
-    /** A question for a permission is on the screen: the camera's, or that for the names of Wi-Fi networks. */
+    /** A question for a permission is on the screen: the camera's, the microphone's, or that for the names of Wi-Fi networks. */
     private var asks = false
 
     /** A Windows program wants the camera for the first time. If nobody sees the app then, the question comes when it is seen again. */
@@ -444,6 +601,14 @@ class MainActivity : Activity() {
         asks = true
         askedAt = SystemClock.uptimeMillis()
         requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA)
+    }
+
+    /** A Windows program records for the first time. It goes on meanwhile, with silence. */
+    private fun askForMicrophone() {
+        if (!session.microphone.asking || asks || !resumed) return
+        asks = true
+        askedAt = SystemClock.uptimeMillis()
+        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MICROPHONE)
     }
 
     /** The user looks at the Wi-Fi networks in Windows. Android asks for the location then, so it is said first what for. */
@@ -460,6 +625,7 @@ class MainActivity : Activity() {
         asks = false
         session.wifi.answered(yes)
         askForCamera()
+        askForMicrophone()
     }
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<String>, results: IntArray) {
@@ -472,6 +638,16 @@ class MainActivity : Activity() {
                 val yes = results[0] == PackageManager.PERMISSION_GRANTED
                 session.camera.answered(yes)
                 if (!yes && unasked(Manifest.permission.CAMERA)) onlySettingsHelp(R.string.camera_blocked, R.string.camera_blocked_how)
+                askForMicrophone()
+                askForNames()
+            }
+            MICROPHONE -> {
+                asks = false
+                if (results.isEmpty()) return
+                val yes = results[0] == PackageManager.PERMISSION_GRANTED
+                session.microphone.answered(yes)
+                if (!yes && unasked(Manifest.permission.RECORD_AUDIO)) onlySettingsHelp(R.string.microphone_blocked, R.string.microphone_blocked_how)
+                askForCamera()
                 askForNames()
             }
             // The user may allow the rough location only; that gives no names.
@@ -512,6 +688,7 @@ class MainActivity : Activity() {
             }
             else -> {
                 askForCamera()
+                askForMicrophone()
                 askForNames()
             }
         }
@@ -523,7 +700,7 @@ class MainActivity : Activity() {
     private fun onlySettingsHelp(title: Int, how: Int) {
         if (isFinishing || blocked?.isShowing == true) return
         blocked = Ask(this, getString(title), getString(how), R.string.camera_blocked_open) {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+            if (!settingsBarred()) startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
         }.apply { show() }
     }
 
@@ -563,12 +740,15 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (!::session.isInitialized) return // there is another page
         updater.onActivityDestroyed(this)
         // Android may end this page only after it has made the next one, as when the app is opened after an update: that one listens then.
         if (session.page === this) {
             session.page = null
             session.onState = {}
             session.onNewColors = {}
+            session.onKeys = {}
+            session.sensors.foreground(false)
             session.onSoundHint = {}
             session.onOpenWebApp = null
             session.onHideWebApp = null
@@ -576,36 +756,46 @@ class MainActivity : Activity() {
             session.onWebAppBounds = null
             session.onOpenStore = null
             session.camera.onAsk = {}
+            session.microphone.onAsk = {}
             session.wifi.onAsk = {}
+            session.wifi.onPanel = { false }
+            session.openAndroidApp = {}
             session.onNewFrame = { _, _ -> }
         }
         chromiumDock.release()
         screen.release()
     }
 
+    /** Windows gives its first picture, still a black one, within a second. If none comes, the page says what is waited for. */
+    private val late = Runnable {
+        black.visibility = View.GONE
+        panel.visibility = View.VISIBLE
+        panel.show(session.state)
+        placeMenu()
+    }
+
     private fun show(s: Session.State) {
-        val windows = s == Session.State.Running
+        val boot = s == Session.State.Starting && !session.settingUp
+        val closing = s == Session.State.Closing && session.showFarewell
+        val fullscreen = boot || closing || s == Session.State.Running
         if (look.old()) pages()
         guide.show(s == Session.State.Limited)
-        for (p in listOf(panel, black)) {
-            p.animate().cancel()
-            val here = if (s == Session.State.Starting) black else panel
-            if (windows && p.visibility == View.VISIBLE) {
-                p.animate().alpha(0f).setDuration(300).withEndAction { p.visibility = View.GONE }
-            } else {
-                p.alpha = 1f
-                p.visibility = if (!windows && p === here) View.VISIBLE else View.GONE
-                if (p.visibility == View.VISIBLE) p.show(s)
-            }
-        }
-        Look.dress(this, light = look.colors.light && s != Session.State.Starting)
-        // Windows has the whole screen; the time and the battery stay to be seen for who waits for a download.
-        window.insetsController?.apply { if (windows) hide(WindowInsets.Type.systemBars()) else show(WindowInsets.Type.systemBars()) }
+        // Show the first frame immediately. During an orderly shutdown Windows keeps drawing
+        // until its services exit, including its own goodbye screen.
+        black.visibility = if (boot) View.VISIBLE else View.GONE
+        root.removeCallbacks(late)
+        if (boot) root.postDelayed(late, 3000)
+        panel.visibility = if (fullscreen) View.GONE else View.VISIBLE
+        if (!fullscreen) panel.show(s)
+        Bars.dress(window, light = look.colors.light && !fullscreen)
+        if (fullscreen || s == Session.State.Starting) screen.setResolution(session.sessionWidth, session.sessionHeight)
+        Bars.hide(window, fullscreen)
         placeMenu()
+        applyDisplayRefreshRate()
         updateCoherenceBounds()
         chromiumDock.refreshTheme()
         updateFpsHud()
-        if (s is Session.State.Unpacking) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (s is Session.State.Unpacking || closing) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     /** Keys of a keyboard. */
@@ -698,11 +888,20 @@ class MainActivity : Activity() {
         /** The one for the names of Wi-Fi networks. */
         private const val NAMES = 3
 
-        /** The one for a file. */
-        private const val PACK = 4
+        /** An app that is gone again after so long has not been left by its user. */
+        const val AT_ONCE_MS = 1500L
 
-        private const val WEB_FILE_CHOOSER = 5
-        private const val WEB_MEDIA = 6
-        private const val WEB_GEO = 7
+        /** What Windows says for its tile "App Settings", which is none of Android's apps (nt/android.cpp). */
+        const val APP_SETTINGS = "settings"
+
+        /** The one for a file. */
+        const val PACK = 4
+
+        /** The one for the microphone. */
+        const val MICROPHONE = 5
+
+        private const val WEB_FILE_CHOOSER = 6
+        private const val WEB_MEDIA = 7
+        private const val WEB_GEO = 8
     }
 }

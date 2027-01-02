@@ -7,7 +7,7 @@
 #
 # Android takes an update only from the key of the version before. The proof lets it take one from the first key to this
 # one, so an old installation keeps its Windows; it holds no secret. Whoever loses the key cannot update the app any more.
-# Only signature scheme 3 can carry the proof; every Android that can run WinDroid (12 and later) has it.
+# Only signature scheme 3 can carry the proof. Android 9 and later have it: Android 8.1 does not install what is signed here.
 set -euo pipefail
 [[ $# = 2 && -f "$1" ]] || { sed -n '2,6s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 KEY="${WINDROID_KEYSTORE:-$HOME/.windroid-signing/windroid.jks}" DIR="$(dirname "${WINDROID_KEYSTORE:-$HOME/.windroid-signing/windroid.jks}")"

@@ -30,6 +30,8 @@ NTSTATUS may_read_input();
 
 // The privileges that the phone's registry lists for the app container with this package, 0 if there is no list (secmgr.cpp).
 u64 chamber_privileges(const std::u16string& package);
+// The phone's own capabilities (ID_CAP_...) that the registry lists for it there, of those that any app may declare.
+Groups chamber_capabilities(const std::u16string& package);
 
 // Files, by their path on the host (rights.cpp).
 void files_init(bool say);  // in a first process, before the registry; say: write to the log whether files are checked

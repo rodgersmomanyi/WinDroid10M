@@ -1,0 +1,7 @@
+start value: 3
+before: it does not run
+Media_Initialize: 0
+after: it runs
+play state: 0, 0
+songs in the queue: 0, 0
+[exit 0]

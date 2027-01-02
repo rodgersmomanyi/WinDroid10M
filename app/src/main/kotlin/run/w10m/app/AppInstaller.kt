@@ -2,12 +2,11 @@ package run.w10m.app
 
 import android.content.Context
 import android.util.Log
-import android.util.Xml
 import org.xmlpull.v1.XmlPullParser
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.io.StringReader
+import java.net.URLDecoder
 import java.util.Locale
 import java.util.zip.ZipFile
 
@@ -17,7 +16,7 @@ import java.util.zip.ZipFile
  * Supports:
  * - `.appx` / `.appxbundle` (signed, debug-signed, test-signed, or unsigned)
  * - `.msix` / `.msixbundle` (unpacked and registered in Developer Mode with MinVersion clamping)
- * - `.xap` (Windows Phone 8.x Silverlight/WinRT via PackageManager + AppInstallCSP fallback)
+ * - `.xap` (Windows Phone 7 and 8, made into a package and registered in Developer Mode: [Xap])
  * - `.cer` / `.crt` (DER or PEM imported into LocalMachine\Root & TrustedPeople)
  * - `.zip` (GitHub / Visual Studio release archives with auto-discovered main app, dependencies, and sidecar `.cer`)
  */
@@ -103,12 +102,12 @@ object AppInstaller {
     }
 
     /** Inspects a local package file and extracts metadata + compatibility hints without modifying Windows. */
-    fun inspect(file: File): PackageInfo {
+    fun inspect(context: Context, file: File): PackageInfo {
         val format = detectFormat(file)
         return when (format) {
             Format.APPX, Format.MSIX -> inspectAppx(file, format)
             Format.APPXBUNDLE, Format.MSIXBUNDLE -> inspectBundle(file, format)
-            Format.XAP -> inspectXap(file)
+            Format.XAP -> inspectXap(context, file)
             Format.CERT -> PackageInfo(
                 sourceFile = file,
                 format = Format.CERT,
@@ -161,7 +160,7 @@ object AppInstaller {
                 isSigned = zf.getEntry("AppxSignature.p7x") != null
                 val entry = zf.entries().asSequence().firstOrNull { it.name.equals("AppxManifest.xml", ignoreCase = true) }
                 if (entry != null) {
-                    val xml = zf.getInputStream(entry).bufferedReader().use { it.readText() }
+                    val xml = Manifests.read(zf.getInputStream(entry))
                     val parsed = parseAppxManifest(xml)
                     if (parsed.displayName.isNotBlank() && !parsed.displayName.startsWith("ms-resource:")) {
                         displayName = parsed.displayName
@@ -233,9 +232,8 @@ object AppInstaller {
                     it.name.replace('\\', '/').equals("AppxMetadata/AppxBundleManifest.xml", ignoreCase = true)
                 }
                 if (entry != null) {
-                    val xml = zf.getInputStream(entry).bufferedReader().use { it.readText() }
-                    val p = Xml.newPullParser()
-                    p.setInput(StringReader(xml))
+                    val xml = Manifests.read(zf.getInputStream(entry))
+                    val p = Manifests.parser(xml)
                     while (p.eventType != XmlPullParser.END_DOCUMENT) {
                         if (p.eventType == XmlPullParser.START_TAG) {
                             when (p.name) {
@@ -294,7 +292,7 @@ object AppInstaller {
         )
     }
 
-    private fun inspectXap(file: File): PackageInfo {
+    private fun inspectXap(context: Context, file: File): PackageInfo {
         val warnings = mutableListOf<String>()
         var title = file.nameWithoutExtension
         var version = ""
@@ -304,22 +302,17 @@ object AppInstaller {
         runCatching {
             ZipFile(file).use { zf ->
                 val wm = zf.entries().asSequence().firstOrNull {
-                    it.name.equals("WMAppManifest.xml", ignoreCase = true)
+                    it.name.equals(Xap.MANIFEST, ignoreCase = true)
                 }
                 if (wm != null) {
-                    val xml = zf.getInputStream(wm).bufferedReader().use { it.readText() }
-                    val p = Xml.newPullParser()
-                    p.setInput(StringReader(xml))
-                    while (p.eventType != XmlPullParser.END_DOCUMENT) {
-                        if (p.eventType == XmlPullParser.START_TAG && p.name == "App") {
-                            val t = p.getAttributeValue(null, "Title")
-                            if (!t.isNullOrBlank() && !t.startsWith("@")) title = t
-                            version = p.getAttributeValue(null, "Version") ?: version
-                            publisher = p.getAttributeValue(null, "Publisher") ?: publisher
-                            productId = p.getAttributeValue(null, "ProductID") ?: productId
-                        }
-                        p.next()
-                    }
+                    val xml = Manifests.read(zf.getInputStream(wm))
+                    val app = Xap.parse(xml)
+                    if (app.title.isNotBlank() && !app.title.startsWith("@")) title = app.title
+                    version = app.version
+                    publisher = app.publisher
+                    productId = app.productId
+                    Xap.refusal(context, app) { name -> zf.entries().asSequence().any { it.name.equals(name, ignoreCase = true) } }
+                        ?.let { warnings += it }
                 } else {
                     warnings += "WMAppManifest.xml not found inside XAP"
                 }
@@ -396,6 +389,7 @@ object AppInstaller {
      * writes the `.job` file into `C:\Data\Programs\W10MSideload\Queue\`, and triggers Windows `setup.exe`
      * if Windows is currently running.
      */
+    @Synchronized  // the page and the web portal: a package that is still being prepared has no job yet
     fun prepareAndQueue(
         context: Context,
         sourceFile: File,
@@ -406,10 +400,37 @@ object AppInstaller {
         val drive = Windows(context).drive
         if (!drive.isDirectory) throw IOException("Windows drive is not unpacked yet")
 
+        deleteFinishedStages(context)
         val jobId = "${System.currentTimeMillis()}_${(1000..9999).random()}"
         val stage = File(stageDir(context), jobId).apply { mkdirs() }
         writeInitialStatus(context, jobId, "Preparing package...")
+        try {
+            prepareAndQueue(context, drive, jobId, stage, sourceFile, mode, extraDeps, extraCert)
+        } catch (e: Exception) {  // Windows never hears of this one
+            stage.deleteRecursively()
+            File(statusDir(context), "$jobId.txt").delete()
+            throw e
+        }
+        triggerIfRunning(context)
+        return jobId
+    }
 
+    /** The copies of packages that Windows is done with: setup.exe deletes the job last. */
+    private fun deleteFinishedStages(context: Context) {
+        for (stage in stageDir(context).listFiles().orEmpty())
+            if (!File(queueDir(context), "${stage.name}.job").exists()) stage.deleteRecursively()
+    }
+
+    private fun prepareAndQueue(
+        context: Context,
+        drive: File,
+        jobId: String,
+        stage: File,
+        sourceFile: File,
+        mode: Mode,
+        extraDeps: List<File>,
+        extraCert: File?,
+    ) {
         val collectedDeps = mutableListOf<File>()
         val collectedLooseDeps = mutableListOf<File>()
         var certFile: File? = extraCert?.takeIf { it.isFile }?.let { copyInto(it, stage) }
@@ -442,23 +463,29 @@ object AppInstaller {
                     "cert" to WindowsFiles.toWindowsPath(drive, mainFile),
                 ),
             )
-            triggerIfRunning(context)
-            return jobId
+            return
         }
 
-        val info = inspect(mainFile)
+        val info = inspect(context, mainFile)
         var looseDir: File? = null
         var jobMode = mode.jobValue
         var pkgName = info.packageName
         var pkgPublisher = info.publisher
-        var productId = info.productId
+        val productId = info.productId
+        var phoneCapabilities = emptyList<String>()
 
         // Auto-add matching preinstalled framework packages from C:\Programs\CommonFiles\Xaps\ when declared as dependencies.
         val systemDepPaths = resolveSystemFrameworkDeps(drive, info.dependencies)
 
         when (format) {
             Format.XAP -> {
-                jobMode = "xap"
+                // Never as the file that it is: Windows' installer for these wants the Store's licence (Xap.kt).
+                val prepared = unpackXapToLoose(context, mainFile)
+                looseDir = prepared.first
+                pkgName = prepared.second.packageName
+                pkgPublisher = prepared.second.publisher
+                phoneCapabilities = prepared.second.app.capabilities.filter { CAPABILITY.matches(it) }
+                jobMode = "loose"
             }
             Format.APPX, Format.MSIX -> {
                 val mustUseLoose = mode == Mode.LOOSE_DEV ||
@@ -496,7 +523,7 @@ object AppInstaller {
         for (dep in collectedDeps.toList()) {
             val df = detectFormat(dep)
             if (df == Format.APPX || df == Format.MSIX) {
-                val dInfo = inspect(dep)
+                val dInfo = inspect(context, dep)
                 if (!dInfo.isSigned || df == Format.MSIX) {
                     runCatching {
                         val lp = unpackAppxToLoose(context, dep, "Dep_${dInfo.packageName.ifBlank { dep.nameWithoutExtension }}")
@@ -521,10 +548,9 @@ object AppInstaller {
         if (pkgName.isNotBlank()) fields["pkg_name"] = pkgName
         if (pkgPublisher.isNotBlank()) fields["pkg_publisher"] = pkgPublisher
         if (productId.isNotBlank()) fields["product_id"] = productId
+        if (phoneCapabilities.isNotEmpty()) fields["capabilities"] = phoneCapabilities.joinToString(";")
 
         writeJob(context, jobId, fields)
-        triggerIfRunning(context)
-        return jobId
     }
 
     fun triggerIfRunning(context: Context): Boolean {
@@ -562,7 +588,7 @@ object AppInstaller {
             "0x80073cfd" -> context.getString(R.string.install_hint_compat)
             "0x80073cf0" -> context.getString(R.string.install_hint_open)
             "0x80073d06" -> context.getString(R.string.install_hint_version)
-            "0x80073d11" -> "Windows developer sideload limit reached; reboot WinDroid10M to apply the kernel limit patch."
+            "0x80073d11" -> context.getString(R.string.install_hint_too_many)
             else -> null
         }
         return buildString {
@@ -599,8 +625,7 @@ object AppInstaller {
         var minVersion = ""
         val deps = mutableListOf<String>()
 
-        val p = Xml.newPullParser()
-        p.setInput(StringReader(xml))
+        val p = Manifests.parser(xml)
         var inDisplayName = false
         while (p.eventType != XmlPullParser.END_DOCUMENT) {
             when (p.eventType) {
@@ -661,10 +686,10 @@ object AppInstaller {
             val manifestFile = File(tmp, "AppxManifest.xml").takeIf { it.isFile }
                 ?: tmp.listFiles()?.firstOrNull { it.name.equals("AppxManifest.xml", ignoreCase = true) }
                 ?: throw IOException("AppxManifest.xml missing in ${appx.name}")
-            val originalXml = manifestFile.readText(Charsets.UTF_8)
+            val originalXml = Manifests.read(manifestFile.inputStream())
             val patchedXml = patchManifestForW10M(originalXml)
             if (patchedXml != originalXml) {
-                manifestFile.writeText(patchedXml, Charsets.UTF_8)
+                manifestFile.writeBytes(Manifests.encode(patchedXml))
             }
             val parsed = parseAppxManifest(patchedXml)
             val finalDir = File(appsDir(context), safeFolderName(parsed.name.ifBlank { folderKey }))
@@ -679,15 +704,31 @@ object AppInstaller {
         }
     }
 
+    private val CAPABILITY = Regex("ID_CAP_[A-Z0-9_]+")
+
+    private fun unpackXapToLoose(context: Context, xap: File): Pair<File, Xap.Prepared> {
+        val tmp = File(appsDir(context), ".xap.${System.currentTimeMillis()}.tmp").apply { mkdirs() }
+        try {
+            extractZipStrippingSignatures(xap, tmp, encodedNames = false)
+            val prepared = Xap.prepare(context, tmp, xap.nameWithoutExtension)
+            val target = File(appsDir(context), safeFolderName(prepared.packageName))
+            WindowsFiles.deleteRecursivelySafe(target)
+            if (!tmp.renameTo(target)) throw IOException("Could not move unpacked package into ${target.name}")
+            return target to prepared
+        } catch (e: Exception) {
+            WindowsFiles.deleteRecursivelySafe(tmp)
+            throw e
+        }
+    }
+
     private fun unpackBundleToLoose(context: Context, bundle: File, stage: File): LoosePrepared {
         val members = mutableListOf<BundleMember>()
         ZipFile(bundle).use { zf ->
             val manifestEntry = zf.entries().asSequence().firstOrNull {
                 it.name.replace('\\', '/').equals("AppxMetadata/AppxBundleManifest.xml", ignoreCase = true)
             } ?: throw IOException("AppxBundleManifest.xml missing")
-            val xml = zf.getInputStream(manifestEntry).bufferedReader().use { it.readText() }
-            val p = Xml.newPullParser()
-            p.setInput(StringReader(xml))
+            val xml = Manifests.read(zf.getInputStream(manifestEntry))
+            val p = Manifests.parser(xml)
             while (p.eventType != XmlPullParser.END_DOCUMENT) {
                 if (p.eventType == XmlPullParser.START_TAG && p.name == "Package") {
                     val fn = p.getAttributeValue(null, "FileName")
@@ -727,23 +768,30 @@ object AppInstaller {
         }
     }
 
+    private fun decodedName(name: String): String =
+        if ('%' !in name) name else runCatching { URLDecoder.decode(name.replace("+", "%2B"), "UTF-8") }.getOrDefault(name)
+
     private fun extractSingleEntry(zf: ZipFile, wantedPath: String, outFile: File) {
         val norm = wantedPath.replace('\\', '/')
         val entry = zf.entries().asSequence().firstOrNull {
-            it.name.replace('\\', '/').equals(norm, ignoreCase = true)
+            it.name.replace('\\', '/').equals(norm, ignoreCase = true) || decodedName(it.name).equals(norm, ignoreCase = true)
         } ?: throw IOException("Bundle member not found: $wantedPath")
         zf.getInputStream(entry).use { src ->
             FileOutputStream(outFile).use { dst -> src.copyTo(dst, 128 * 1024) }
         }
     }
 
-    private fun extractZipStrippingSignatures(zip: File, destDir: File, skipManifest: Boolean = false) {
+    /**
+     * `encodedNames`: in an .appx the names are parts of URIs, "My%20Picture.png", and Windows gives the files their real ones when it
+     * installs the package. In a .xap they are as they are.
+     */
+    private fun extractZipStrippingSignatures(zip: File, destDir: File, skipManifest: Boolean = false, encodedNames: Boolean = true) {
         val destCanonical = destDir.canonicalPath.trimEnd('/')
         ZipFile(zip).use { zf ->
             val entries = zf.entries()
             while (entries.hasMoreElements()) {
                 val e = entries.nextElement()
-                val rel = e.name.replace('\\', '/').trimStart('/')
+                val rel = (if (encodedNames) decodedName(e.name) else e.name).replace('\\', '/').trimStart('/')
                 if (rel.isEmpty() || rel.contains("..")) continue
                 val low = rel.lowercase(Locale.US)
                 if (low in STRIP_ENTRIES) continue

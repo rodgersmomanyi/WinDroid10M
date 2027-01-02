@@ -159,13 +159,13 @@ void start(void) {
     say("volumes: %d ways, %d lead out\n", g_ways, g_out - before), g_ways = 0, before = g_out;
 
     // Up and up, from each place, in both spellings, and from the handle of a directory.
-    static const u16* const places[] = {L"\\??\\C:\\", L"\\??\\C:\\Windows\\System32\\", L"\\??\\C:\\Data\\", L"\\SystemRoot\\", L"\\SystemRoot\\System32\\", L"\\Device\\HarddiskVolume3\\",
+    static const u16* const places[] = {L"\\??\\U:\\", L"\\??\\C:\\", L"\\??\\C:\\Windows\\System32\\", L"\\??\\C:\\Data\\", L"\\SystemRoot\\", L"\\SystemRoot\\System32\\", L"\\Device\\HarddiskVolume3\\",
                                         L"\\Device\\HarddiskVolume5\\", L"C:\\", L"\\??\\C:/", L"\\??\\C:\\nosuch\\"};
     for (u32 n = 1; n <= 12; ++n) {
         for (u32 slash = 0; slash < 2; ++slash) {
             for (u32 i = 0; i < n; ++i) up[3 * i] = up[3 * i + 1] = '.', up[3 * i + 2] = slash ? '/' : '\\';
             up[3 * n] = 0;
-            for (u32 p = 0; p < 10; ++p) tries(0, join(path, places[p], up, L""));
+            for (u32 p = 0; p < 11; ++p) tries(0, join(path, places[p], up, L""));
             static const u16* const roots[] = {L"\\??\\C:\\", L"\\??\\C:\\t", L"\\Device\\HarddiskVolume5"};
             for (u32 p = 0; p < 3; ++p) {
                 HANDLE h;
@@ -187,7 +187,7 @@ void start(void) {
     // What a program could make to get there.
     static const u16* const targets[] = {L"\\Device\\HarddiskVolume9", L"\\??\\Z:", L"\\??\\C:\\..", L"\\", L"/"};
     for (u32 i = 0; i < 5; ++i) {
-        const u16 letter = (u16)('Q' + i), name[] = {'\\', '?', '?', '\\', letter, ':', '\\', 0};  // each one stays until the session ends
+        const u16 letter = (u16)('P' + i), name[] = {'\\', '?', '?', '\\', letter, ':', '\\', 0};  // each one stays until the session ends
         Text to = {(u16)(2 * length(targets[i])), (u16)(2 * length(targets[i])), targets[i]};
         say("  a drive for %S: %x\n", targets[i], NtCreateSymbolicLinkObject(&h, 0xF0001, named(0, name, 6), &to));
         tries(0, name), tries(0, name + 4);

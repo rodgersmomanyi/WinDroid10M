@@ -1,0 +1,32 @@
+--- 1080x2400
+the asset: there
+1080x2400: that for 1440x2560, attributes
+480x800, other case: that for 1440x2560, attributes
+1440x2560 itself: that for 1440x2560, attributes
+no such asset: error 2, no attributes
+no size: error 2, no attributes
+no dll: error 2, no attributes
+loaded: yes
+not to read, write 2, delete 2, deleted when closed 2, DeleteFile no, moved away no
+a new one: made, deleted yes, one renamed to it yes, deleted yes, that for 1440x2560 is still there
+in a folder of Windows': that for 1440x2560, attributes
+somebody's file: error 2, no attributes
+in somebody's folder: error 3, no attributes
+the asset in the end: as before
+[exit 0]
+--- 1440x2560
+the asset: there
+1080x2400: error 2, no attributes
+480x800, other case: error 2, no attributes
+1440x2560 itself: that for 1440x2560, attributes
+no such asset: error 2, no attributes
+no size: error 2, no attributes
+no dll: error 2, no attributes
+loaded: no
+not to read, write 2, delete 2, deleted when closed 2, DeleteFile no, moved away no
+a new one: made, deleted yes, one renamed to it yes, deleted yes, that for 1440x2560 is still there
+in a folder of Windows': error 3, no attributes
+somebody's file: error 2, no attributes
+in somebody's folder: error 3, no attributes
+the asset in the end: as before
+[exit 0]

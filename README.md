@@ -67,11 +67,12 @@ calls from inside the app's sandbox.
 | --- | --- |
 | **System** | Services, accounts, `lsass`, COM and RPC, the setup wizard, Microsoft's own shell with Start, the app list, the task switcher and the touch keyboard, in English and Simplified Chinese |
 | **Built-in & Store apps** | Native **Microsoft Edge** plus most preinstalled Windows and Microsoft Store apps open and run natively: Settings, File Explorer, Storage, Cortana, Alarms & Clock, Calculator, Photos, Word, Excel, PowerPoint, OneNote, Outlook Mail & Calendar, Groove Music, Movies & TV, Maps, Messaging, People, Phone (virtual no-SIM line), Voice Recorder, Wallet, Xbox, View 3D Preview, Tips, Skype, Weather, News, Money, Store and more. Preinstalled stub apps are automatically upgraded to their full offline bundles on first setup |
-| **Apps of this project** | Calculator+, Photos+, Notes+, Clock+, Camera+ and Browser+: lightweight native ARM64 companion apps in [`apps/`](apps) |
-| **Your own apps** | Install `.appx`, `.appxbundle`, `.msix`, `.msixbundle`, `.xap`, `.cer`, and `.zip` packages for ARM64, ARM32, or Neutral — including **unsigned** and **debug-signed** builds — by tapping the file in Android, via **Menu → Install Windows App**, via the built-in **Web Device Portal**, or in Windows File Explorer |
+| **Apps of this project** | Calculator+, Photos+, Notes+, Clock+, Camera+ and Browser+: lightweight native ARM64 companion apps in [`apps/`](apps). App Settings on Start opens WinDroid's settings |
+| **Your own apps** | Install `.appx`, `.appxbundle`, `.msix`, `.msixbundle`, `.xap`, `.cer`, and `.zip` packages for ARM64, ARM32, or Neutral — including **unsigned** and **debug-signed** builds — by tapping the file in Android, via **Settings → Files & Windows Apps → Install Windows App**, via the built-in **Web Device Portal**, or in Windows File Explorer |
+| **Android's apps** | On request the phone's own apps are in Windows' app list and on Start, with icons in Windows' style; a tap opens the app in Android. WinDroid can be the phone's home screen (**Settings → Android apps**, off by default) |
 | **ARM32 programs** | Run with instruction translation ([dynarmic](kernel/third_party/dynarmic)), the only case where code is translated |
 | **Graphics** | Microsoft's compositor and Direct3D on its software renderer (WARP); Start can be drawn by the phone's GPU through Vulkan, off by default |
-| **Phone & files** | Touch, keys, network, sound, camera, battery, time zone; easy two-way Android ↔ Windows file transfer via **Menu → File Transfer**, Android's Share menu, Android's Files app, or the built-in **Web Device Portal** (`http://<ip>:8080`) |
+| **Phone & files** | Touch, keys, network, sound, vibration, camera, battery, time zone; easy two-way Android ↔ Windows file transfer via **Settings → Files & Windows Apps → File Transfer**, Android's Share menu, Android's Files app, or the built-in **Web Device Portal** (`http://<ip>:8080`) |
 | **Image & updates** | The image is downloaded automatically, or imported from a local `.w10p` file; updates keep files and settings |
 | **Life cycle** | Runs on in the background, shuts down cleanly from its notification |
 
@@ -109,7 +110,7 @@ Windows 10 Mobile and Android phones share the arm64 architecture, so only the k
 
 | | |
 | --- | --- |
-| **Phone** | arm64, Android 12 or later |
+| **Phone** | arm64, Android 9 or later; Android 8.1 with an APK built by yourself. Android 8.1 to 11 have been tried [in virtual machines only](KNOWN-ISSUES.md#phones) |
 | **Memory pages** | 4 KB. Phones with pages of 16 KB cannot run Windows; the app says so when it starts |
 | **Free storage** | about 4–5 GB: Windows takes ~2.6 GB unpacked, plus ~0.65 GB for `windows.w10p` while downloading and unpacking |
 | **A setting of Android** | *Disable child process restrictions* in the developer options. The app leads there, and can do without it, with fewer apps open |
@@ -131,9 +132,10 @@ Swipe and tap as on any phone. Back, Start and Search are at the bottom of the s
 
 ### Transferring files & installing Windows apps
 
-- **Two-way File Transfer**: Tap **Menu → File Transfer** (or long-press the WinDroid launcher icon) to browse Windows' `Downloads`, `Documents`, `Pictures`, `Videos`, `Music`, or `C:\`, import files/folders from Android, export Windows files to Android `Downloads/WinDroid/`, or share them to any Android app. You can also use Android's **Share** sheet on any file to send it directly to Windows, or browse WinDroid in Android's system Files app.
-- **Installing Apps (`.appx`, `.appxbundle`, `.msix`, `.msixbundle`, `.xap`, `.cer`, `.zip`)**: Tap any package file in Android (or share it to WinDroid), or open **Menu → Install Windows App**. WinDroid automatically handles signed, debug-signed, and unsigned packages (via Developer Mode registration), clamps newer `MinVersion` values to `10.0.15254.0`, extracts dependencies/certificates from `.zip` releases, and supports XAP packages.
-- **Web Device Portal**: Turn on **Web Device Portal** in **Menu** or **File Transfer** to upload/download files and install Windows apps from a PC browser (`http://<phone-ip>:8080`) or from native Microsoft Edge inside Windows (`http://127.0.0.1:8080`).
+- **WinDroid's own settings**: The gear is in Windows' bar at the foot of the screen, to the right of the search key. It shows itself for 5 seconds when Windows has started. Later, tap its place: it is there for 3 seconds, and a tap on it opens the settings. It comes and goes with the bar (swipe the bar up to hide it, swipe up from the edge to bring it back).
+- **Two-way File Transfer**: Tap **Settings → Files & Windows Apps → File Transfer** (or long-press the WinDroid launcher icon) to browse Windows' `Downloads`, `Documents`, `Pictures`, `Videos`, `Music`, or `C:\`, import files/folders from Android, export Windows files to Android `Downloads/WinDroid/`, or share them to any Android app. You can also use Android's **Share** sheet on any file to send it directly to Windows, or browse WinDroid in Android's system Files app.
+- **Installing Apps (`.appx`, `.appxbundle`, `.msix`, `.msixbundle`, `.xap`, `.cer`, `.zip`)**: Tap any package file in Android (or share it to WinDroid), or open **Settings → Files & Windows Apps → Install Windows App**. WinDroid automatically handles signed, debug-signed, and unsigned packages (via Developer Mode registration), clamps newer `MinVersion` values to `10.0.15254.0`, extracts dependencies/certificates from `.zip` releases, and turns XAP packages (Windows Phone 7 and 8, also Silverlight and XNA) into ones that Windows registers. Files with the Store's copy protection cannot be installed, and Windows allows 20 apps from outside the Store, WinDroid's own among them.
+- **Web Device Portal**: Turn on **Web Device Portal** in **Settings → Files & Windows Apps** or **File Transfer** to upload/download files and install Windows apps from a PC browser (`http://<phone-ip>:8080`) or from native Microsoft Edge inside Windows (`http://127.0.0.1:8080`).
 
 ## Safety
 

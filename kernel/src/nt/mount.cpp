@@ -17,6 +17,7 @@ namespace {
 std::vector<std::u16string> links(const Volume& v) {
     std::vector<std::u16string> l;
     if (v.letter) l.push_back(u"\\DosDevices\\" + v.mount);
+    if (v.alias) l.push_back(u"\\DosDevices\\" + std::u16string{v.alias, u':'});
     l.push_back(u"\\??\\" + v.name());
     return l;
 }
@@ -24,7 +25,9 @@ std::vector<std::u16string> links(const Volume& v) {
 const Volume* find(const std::u16string& s) {
     for (auto& v : volumes()) {
         const auto l = links(v);
-        if (s == v.device() || std::find(l.begin(), l.end(), s) != l.end() || s == u"\\??\\" + v.mount) return &v;
+        if (s == v.device() || std::find(l.begin(), l.end(), s) != l.end() || s == u"\\??\\" + v.mount ||
+            (v.alias && s == u"\\??\\" + std::u16string{v.alias, u':'}))
+            return &v;
     }
     return nullptr;
 }

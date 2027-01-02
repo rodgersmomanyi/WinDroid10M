@@ -263,7 +263,7 @@ Corrected:
 | Service | Before | Now |
 |---|---|---|
 | `NtNotifyChangeKey`, `NtNotifyChangeMultipleKeys` | Answered "pending" and never notified | See the next section |
-| `NtFlushProcessWriteBuffers` | Only the calling thread itself went through a memory barrier | `membarrier`, all threads of the process go through one. The garbage collector of .NET depends on it. It was never seen to go wrong, and no test could be written that shows a difference: entering the kernel takes much longer than draining the write buffer |
+| `NtFlushProcessWriteBuffers` | Only the calling thread itself went through a memory barrier | `membarrier`, all threads of the process go through one. The garbage collector of .NET depends on it. Android 8 and 9 do not let an app call it, and Linux before 4.14 does not have it: there every thread that runs its program is interrupted by a signal and passes the barrier in the handler (`barrier_in_all`). Test `barrier`, a lock that one thread takes without a barrier of its own: in 3,000,000 rounds it failed never with the signals, and 57 to 111 times without the call [measured, Android 9] |
 | `NtSetDefaultLocale`, `NtSetDefaultUILanguage` | Forgotten | Written to the registry, and queries read from there (nt/locale.cpp); 0 makes the "pending" display language take effect. The image has interface resources only for English; the other 15 languages have only input method files |
 | WNF states | All empty after a restart; names were numbered from 1 again, so a name kept by a broker service could be given out to somebody else | Bit 10 in the name says that the content is to be kept (80 come with the image), and for names of lifetime 1 the name itself is kept as well; all are in `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Notifications`, with {sequence number, content} in the key `Data` |
 | `FSCTL_REQUEST_OPLOCK` (0x90240) | Refused | See "Oplocks" |
@@ -490,18 +490,42 @@ was in front just now**:
 
 The foreground window of win32k is not used in the phone's shell and cannot be used to decide this.
 
-**How many suspended apps are kept at most (`POCKETNT_SUSPENDED=n`)**. When the number of processes is not limited, Windows keeps
-every app that was ever opened, suspended, and on phones with little memory Android ends the whole app because of that. With this
-set, the host looks once a second: if more than n apps have been suspended for 1 second, it ends the one suspended the longest,
-until n are left.
-Which one is chosen, how it is ended and what the exceptions are is the same piece of code as for the budget above; it never
-refuses a start, and it and `POCKETNT_PROCESSES` do not affect each other. Not set, or 0: all are kept.
+**When the phone is short of memory** (`POCKETNT_SUSPENDED` not set, or 0; this is what the app passes). When the number of
+processes is not limited, Windows keeps every app that was ever opened, suspended, and on phones with little memory Android ends
+the whole app because of that. So once a second the host looks at `/proc/meminfo`. The phone counts as short of memory in two cases:
+
+- `MemAvailable` is less than a tenth of the memory (the bound is at least 512 MB and at most 1.5 GB);
+- less than a fifth of the swap is free, and `MemAvailable` is less than a third of the memory.
+
+Then it ends the app suspended the longest. The next one goes 3 seconds later at the earliest, when nobody is still about to end,
+and only if there is still too little: what an app had is free only a moment after its end.
+
+- Which one is chosen, how it is ended and what the exceptions are is the same piece of code as for the budget above. So these
+  stay: the app that was in front last; one that plays in the background, as Windows does not suspend it; one that was suspended
+  less than a second ago. It never refuses a start, and it and `POCKETNT_PROCESSES` do not affect each other.
+- `MemAvailable` also falls because of other Android apps. Then our suspended apps end as Android's own cached ones do, one every
+  3 seconds; what remains is Windows itself, the app in front and the one before it.
+- An app may read `/proc/meminfo`: SELinux allows it to every app (`allow appdomain proc_meminfo:file r_file_perms`) [policy of
+  AOSP 12, 14 and 16, read]. If it cannot be read, nothing is ended.
+- **Why the swap counts** [measured; a virtual machine with Android 16, 6 GB and 3 GB of zram, 14 apps opened, another program
+  taking memory]: when a tenth of the swap was left, 900 to 1800 MB were still "available", most of it files that would have to be
+  read again; the first bound is 598 MB there. At this tenth Android's killer (lmkd) no longer stops at cached apps. When memory was
+  taken very fast it ended the app itself, which was in front ("min watermark is breached and swap is low"), and all of Windows
+  with it, before a single suspended app had been ended.
+- With the second bound, memory taken at 64 MB a second [measured, the same machine]: Settings ended at 18 % of the swap, the
+  calculator 3 seconds later, then 23 % were free and nobody else ended. What an app had was free about a second after its end.
+- The bounds are chosen from this one machine. How phones behave, whose swap is often fuller, has not been measured. When
+  memory runs out within a second or two, one app every 3 seconds is too slow, whatever the bound.
+- Log: `[process] MEMORY: ended <name> (suspended for n s), a of t MB were available, f of s MB of swap`.
+
+**A cap on how many are kept (`POCKETNT_SUSPENDED=n`)**, in place of that. If more than n apps have been suspended for 1 second,
+the one suspended the longest ends, until n are left. The app no longer sets it (before 0.7.9: 3 for 4 GB, 5 for 6 GB, 8 for 8 GB
+and more).
 It counts by job: Cortana takes two (SearchUI.exe and RemindersServer.exe are one suspended job each), so with a limit of 3, only
 one other app remains while it is open [measured].
 backgroundTaskHost.exe, the host of background tasks, does not count: it is small (about 26 MB), and PSM ends it by itself after
 90 to 150 seconds; if it counted, a real app would be ended for it.
-Log: `[process] SUSPENDED: ended <name> (suspended for n s), m kept`. The app sets it by the phone's memory (3 for 4 GB, 5 for 6
-GB, 8 for 8 GB and more).
+Log: `[process] SUSPENDED: ended <name> (suspended for n s), m kept`.
 
 **Why PSM is not left to do it** [static]: the memory monitor of PsmServiceExtHost (RmpMemoryMonitor...) looks only at the amount
 of memory, which it gets from the partition information (NtManagePartition class 0) and an event HighCommitCondition
@@ -509,8 +533,9 @@ of memory, which it gets from the partition information (NtManagePartition class
 were last used, and it also has a path that restarts the phone. `MaxResidentCCTApplications`, the only count in the registry, is
 read in, but no place was found that uses it. To make it act by the number of processes, one would have to give it false memory
 figures.
-When memory is really short, this path is the suitable one: turn the phone's MemAvailable truthfully into those events and let
-Windows choose. That has not been done yet: the kernel now creates these events but never signals them.
+When memory is really short, this path would be the one of Windows itself: turn the phone's MemAvailable truthfully into those
+events and let Windows choose. That has not been done yet: the kernel chooses itself, as said above, and creates these events but
+never signals them.
 The path that "restarts the phone" (RmpMemoryMonitorRebootIfAble) does not in fact restart the phone: it makes the critical
 process that it is in, svchost -k DcomLaunch, end with fastfail, and the session therefore starts anew. To get there several
 conditions have to hold at the same time: the commit charge has reached the "critical" level; **there is no app left that could be
@@ -562,8 +587,9 @@ Start remain, dwm.exe 60 → 62 MB. To look into it use `POCKETNT_TEXTURESTATS=1
 alive and only loses its device, that surface stays until the program ends.
 
 Test `budget`: the order of ending, a job with two processes, one with a background task, one just resumed, the ones in excess,
-the last place, refusal, references given back after a refusal, a stand-in ended, only two suspended apps kept; tasks are refused
-first, other starts wait until there is a place, idle helper processes are ended.
+the last place, refusal, references given back after a refusal, a stand-in ended, only two suspended apps kept; little memory, with
+made-up numbers: when it begins, the pause, the end of it, who stays; tasks are refused first, other starts wait until there is a
+place, idle helper processes are ended.
 
 A process that is ended by a signal cannot write to the log itself; the host (or zygote) writes the line
 `ended by signal N without a word` when it reaps it. The kernel's own threads no longer block the signals that stand for errors,
@@ -743,7 +769,11 @@ reason = "guest services of Hyper-V"
   PhoneProvisioner sleeps again and again in `coredpus.dll` → `configmanager2.dll`, and `WNF_DEVM_PROVISIONING_COMPLETE` is never
   published, while the service table looks perfectly normal. Leaving it on demand is enough. [measured] After every change of the
   list of disabled services these gate states have to be checked, not only the service table.
-- MEDIADATASVC, NetSetupSvc and WSearch are `disabled` already and stay so (MEDIADATASVC waits for ARM32).
+- NetSetupSvc and WSearch are `disabled` already and stay so. MEDIADATASVC (ARM32) was too, until ARM32 programs ran, and is on
+  demand now: `ZMediaLib_Client.dll` starts it when a program asks for the media library, and with the service disabled XNA's
+  `Media_Initialize` fails with 80070422. Its package says 2, which would start it at every boot. The kernel changes 4 to 3 on
+  drives of older images. [measured, virtual machine] It runs in the 32-bit `svchost.exe`, 35 MB (Pss), and uses no processor time
+  while nobody asks (test `medialib32`).
 - Audio (AudioEndpointBuilder, Audiosrv, PhoneAudioSvc), Dhcp, NlaSvc, CDPSvc and WLID2MSA stay on demand: Start or Settings may
   need them later, which was not judged here.
 - PhoneSvc used to be in the list above too, which was wrong (see the table in "Startup and services"). It needs: its original
@@ -1024,7 +1054,8 @@ All are environment variables or command-line options and **off by default**; on
 | `POCKETNT_CHECKCALLS=1` | Compare before and after every system call whether the kernel has damaged the callee-saved registers, or the registers that the callers up to eight levels above have saved on the stack (`src/callcheck.cpp`, see 04-arm32.md); very slow |
 | `POCKETNT_JOURNAL_LIMIT=bytes` | Only for the test `full`: treat the disk as full once the registry journal has this length |
 | `POCKETNT_SOUND=file` | Only for tests: the host of the session takes the played sound away at the speed of a speaker and writes it to this file (16 bit, stereo, 48000 Hz, no file header). With neither this switch nor the app, the plug-in takes it away itself by the clock; nobody hears it, and programs play as usual |
-| `POCKETNT_SUSPENDED=count` | Not for debugging, set by the app: section 5, how many suspended apps are kept at most; not set or 0 keeps them all |
+| `POCKETNT_SUSPENDED=count` | Not for debugging, set by the app: section 5, how many suspended apps are kept at most; not set or 0 keeps them all until the phone is short of memory |
+| `POCKETNT_MEMINFO=file` | Only for the test `budget`: read this file in place of `/proc/meminfo` |
 | `POCKETNT_PROCESSES=count`, `POCKETNT_CANARY=PID,PID` | Not for debugging, set by the app: the process budget of section 5, default 28, 0 for no limit; the processes that the app starts first and leaves for Android to end first |
 | `POCKETNT_SIGNED=file` | Use another list of protected processes, see 01-image.md |
 | `POCKETNT_SCREEN`, `_SCREEN_SIZE`, `_INPUT`, `_GPU`, `_WATCH`, `_APISET` | For graphics: screenshots, size, input file, graphics card, pixel tracking, API set redirection |
@@ -1154,7 +1185,7 @@ that pacman does not go on, see section 5.
 
 ## 17. States that Android provides: battery, network, time zone, Wi-Fi
 
-The app tells the kernel with four kinds of lines, over the same channel as touches (08-input.md); the format is in
+The app tells the kernel with five kinds of lines, over the same channel as touches (08-input.md); the format is in
 `src/phone.hpp`:
 
 | Line | Contents |
@@ -1163,6 +1194,7 @@ The app tells the kernel with four kinds of lines, over the same channel as touc
 | `N <kind> <metered 0/1> <validated 0/1> <interface name or -> <sequence number>` | The kind `none` means no network; any difference from the previous line means that the addresses may have changed |
 | `Z <place>` | Android's time zone, such as `Europe/Berlin`; sent once more when the clock is changed |
 | `W <on 0/1> {<in use> <security> <dBm> <MHz> <name, hexadecimal>}…` | The Wi-Fi networks around, the one in use first. The names are not written to the log |
+| `C <cards> {<in service> <roaming> <bars 0–5> <radio> <MCC and MNC or -> <name, hexadecimal, or ->}…` | The SIM cards, see below. The operator is not written to the log |
 
 One more line is a command: **`X`** (the single letter) makes Windows shut down in an orderly way without asking the user. The
 kernel runs Microsoft's own `shutdown.exe /s /f /t 0` as SYSTEM: apps and services are all notified, each has its time, and the
@@ -1183,7 +1215,35 @@ cause has been found and is not in the kernel:
   restarts with it.
 - The real solution is for the kernel to answer in place of the modem "one slot, no card": `rilproxy.dll` waits for a device
   interface with `CM_Register_Notification`, and after opening it sends requests with `WriteFile` and receives answers and
-  notifications with `ReadFile`. The message format is not publicly documented. Left for after 0.7.
+  notifications with `ReadFile`. The message format is not publicly documented. Done since:
+  the next paragraph.
+
+**The SIM cards (`nt/ril.cpp`).** `\Device\PntRil` stands in for the modem. Its state is what Android tells every app without a
+permission (`Cellular.kt`): which places have a card that is ready, whether it is in service or roaming, the level of the signal, the
+radio, and the operator's name and number. Windows gets these, and is told of changes:
+
+| Request | Answer |
+|---|---|
+| 12 slots, 13 card, 21 lock | A card with one USIM application in each slot of a card, without its number (ICCID) and without a lock |
+| 44 registration, 45 signal | Status, radio, operator; the bars. No strength in dBm, no cell |
+| 8 equipment state | 2. With 3 the status bar shows a crossed-out signal whatever the registration says [measured] |
+| everything else: calls, messages, IMSI, service centre, PIN | Refused with 0x81000001. Android lets no app do these in Windows' place, and nothing is made up |
+
+- The bars need `WwanSvc`: it is the one that asks 44 and 45 (without it, always "no SIM") [measured]. The image has it disabled, and
+  `registry.cpp` lets it start, with `RpcSs` and `wcmsvc` as the only services before it; with Microsoft's list there are no bars
+  [measured]. There is no mobile network card: mobile data goes through Android, and Windows sees it as Ethernet. Of the driver of such
+  cards, `\Device\WwanProt`, there is only the answer that it has none: without the device the service ends with 4206 after its second
+  try, and the bars then hang on threads of a stopped service [measured].
+- With `WwanSvc`, `PhoneShellUI.dll` put a dialog over everything at each start of a phone without a card: "SIM error. The SIM card is missing
+  or invalid" [measured]. Microsoft has a policy for it, `AllowSIMErrorDialogPromptWhenNoSIM` in `PolicyManager\current\device\Experience`, and
+  `registry.cpp` sets it to 0: no dialog any more [measured]. It is asked for "no card" only; a card with a fault still gets its dialog [read
+  in `_GetDialogTypeFromSimState`].
+- Seen in the virtual machine with lines typed in: 0 to 5 bars, no service, roaming, no card, two cards, and each change between them while
+  Windows runs. The app's side with a real card is not measured.
+- Before Android 12 Windows hears of no card: the classes of Android that `Cellular.kt` listens with are not there. The bar says "No SIM" then.
+- Windows asks once how many slots there are. A second card that comes later shows after the next start of Windows.
+- A card that waits for its PIN counts as none. 5G alone is a radio that Windows does not know. Without one it shows a single bar whatever the
+  signal is [measured], so it is told LTE then.
 
 Without the app: there is no battery, and the time zone is taken from `TZ` or the system property when the session starts.
 
@@ -1193,7 +1253,7 @@ for the properties of the cards in place of ndis.sys, `nt/wifi.cpp` answers Wlan
 (`\\.\NativeWiFiP`, which only services and administrators can open), and our service `pntwifi.dll` (`driver/wifi`) asks WlanSvc
 to join the network that Android is on.
 When the drive has no WlanSvc or pntwifi, or when they are disabled, there is no Wi-Fi card and everything goes over Ethernet
-(`wifi_init`); in tests, `POCKETNT_WIFI=1` or `0` replaces this decision. Test: `wifi`. For details see 10-wifi.md.
+(`wifi_init`); in tests, `POCKETNT_WIFI=1` or `0` replaces this decision. Tests: `wifi`, `join`. For details see 10-wifi.md.
 
 ### Battery and power settings (nt/power.cpp)
 
@@ -1981,7 +2041,11 @@ This is only an explanation, nothing has been changed yet. The conclusions first
 
 ### What it is
 
-A memfd of 768 MB that every process maps at the same fixed address 0x3000000000, readable and writable (`win32k/session.cpp`).
+A memfd of 1.5 GB that every process maps at the same fixed address 0x3000000000, readable and writable (`win32k/session.cpp`).
+Only what is used takes memory: 64 MB after a start, with this size and with the 768 MB it had before; 145 to 198 MB with 14 apps
+open, drawn by WARP [measured]. It is larger because suspended apps are kept until memory is short, and the textures of their
+windows are in it: with the GPU driver a window has three, 42 MB together, so about 15 open apps would have filled 768 MB
+[inferred; not tried, the virtual machine's GPU cannot draw the apps].
 Things inside refer to each other with pointers, which are valid in all processes. `VirtualQuery` answers PAGE_READWRITE for it,
 and a test program wrote the values it had read back unchanged [measured]. At the end of the first start 108 MB were in use, more
 than 80 MB of them for graphics and windows [inferred: it grew from 24 MB to 107 MB when dwm started, between 15 and 30 seconds].
@@ -2063,7 +2127,7 @@ own programs get the same answers as on the phone, not to stop malicious code.
 ## 26. Sound (nt/sound.cpp, driver/speaker, crates/w10m-sound)
 
 Microsoft's whole audio stack runs as it is: program → AudioSes → Audiosrv → audiodg (mixing, sample rate conversion, volume) →
-our endpoint plug-in `pntspeaker.dll` → shared memory → phone. Output only; the recording device that Windows sees is "none".
+our endpoint plug-in `pntspeaker.dll` → shared memory → phone. Recording goes the other way (below, "Recording").
 
 - **The device**: when the host starts and the drive has `System32\pntspeaker.dll` and `POCKETNT.APPS`, it reports
   `ROOT\PNTSPEAKER\0000`, interface class `9f2f7b66-…` (DEVINTERFACE_AUDIOENDPOINTPLUGIN). From this Windows creates the endpoint
@@ -2134,7 +2198,7 @@ A known WAV sent through the whole software stack and compared with the original
   and 1 millisecond after SIGKILL, the playing thread closed the stream; neither left any process behind. When Android changes the
   output device, the stream is opened again, which succeeded all four times.
 - **32-bit programs** [observed]: none of our files has to be put into SysArm32. Playing 3 seconds and 60 seconds lost 0 frames
-  and repeated 0 frames; the recording device is "none" as well (80070490).
+  and repeated 0 frames. They record as 64-bit ones do.
 - Registrations for device notifications: 7 in the busiest process (limit 64), 20 in the whole session (limit 512).
 - **Through Android** [observed, virtual machine, played by the app, recorded after Android's mixer with REMOTE_SUBMIX]: 60
   seconds, 2880000 frames, 0 frames lost, 0 frames repeated (the first 10 milliseconds are Windows' fade-in and are not compared);
@@ -2146,8 +2210,8 @@ A known WAV sent through the whole software stack and compared with the original
     mixer), and comes back afterwards; focus lost for a short time: the stream is closed and later comes back by itself; focus
     lost for good: it stays stopped until a volume key is pressed or a new sound begins; no sound during a call, it comes back
     afterwards.
-  - Home key pressed: goes on playing, 0 frames lost. Android's media volume is 0: the app says so once, and the volume keys go to
-    Android first.
+  - Home key pressed: goes on playing, 0 frames lost. Android's media volume is 0: the app says nothing about it (until
+    0.7.10-beta2 once for each start), and the volume keys go to Android first.
   - Ending the host of Windows during playback (SIGKILL and SIGTERM): the stream is closed within 0.3 seconds, the app goes on and
     shows "Try again"; after trying again there is sound once more and no process is left over; after three starts and ends, the
     number of the app's descriptors is unchanged (172).
@@ -2160,3 +2224,54 @@ A known WAV sent through the whole software stack and compared with the original
   devices there are. Skipped when the drive has no pntspeaker.dll. The test ends its session by force and leaves unfinished
   install requests behind, so when it meets the pacmanserver of section 5 (`WPTCBCritical`, C0000409) it starts again, at most
   twice, and the logs are kept as `sound.first.log` and `sound.second.log`; any other reason counts as a failure.
+
+### Recording (nt/microphone.cpp, driver/microphone, crates/w10m-sound, since 0.7.10)
+
+Android's AAudio input → shared memory → our endpoint plug-in `pntmic.dll` in audiodg → Audiosrv → the program.
+
+- **The endpoint** is written into the registry before Windows starts (`recording_endpoint` in registry.cpp): 48000 Hz, stereo. The service
+  creates only endpoints of loudspeakers by itself from what we report. `MMDevices\DataVersion` has to be there as well: without it, the service
+  deletes all endpoints for recording at its first start and then writes the value. The formats are
+  16 bit in `{f19f064d…},0` and float in the others; anything else ends with `88890008` or `887c001e`. [measured]
+- **The clock**: the engine comes every 10 ms and takes a pass without a packet for a fault in the recording. Android brings the sound in bursts, so
+  `pntmic.dll` first gathers 40 ms and then gives one packet of 480 frames a pass, silence if there is nothing.
+- **The microphone is open only while a program records**, Windows' screen is in front and Android's permission is granted. The app is told with the
+  line `R <1|0>`; the first line of a connection carries the memory. Android's question comes with the first recording, once per start of
+  the app. Without a yes, programs record silence, and a video is still saved.
+- **The buffer of Media Foundation** is 1 s instead of 10 ms, see 09-camera.md, section 14.
+- **The tests** `record.exe` and `record32.exe` (in `sound`): with `POCKETNT_MICROPHONE=steps` the kernel makes numbered frames in bursts of 1024, every
+  second one 5 ms late; no frame is lost, repeated or silent. [measured]
+- **Not tested**: whether Audiosrv refuses an app without the capability `microphone`, or after the user's no in Windows' settings.
+
+## 27. Vibration (nt/haptics.cpp)
+
+Program → `\\?\ROOT#PNTVIB#0000#{825e8fd3-6467-4a5b-abfb-bb010734ff4d}` → a word in the session's memory → a line for the app →
+Android's motor. The class and the request are Microsoft's, undocumented, and the same for everybody who vibrates [disassembly]:
+ShellChrome (the navigation bar), eventsnd (ringing, notifications), Windows.Phone.Devices and Windows.Devices.Haptics (apps),
+AudioSes, MobileUI, PlatformInterop, UIXAvatar.
+
+- **The request**: code 0x228000, 48 bytes, twelve numbers of 32 bits, so no other form for 32-bit programs: 48, 1, 1, 0, 2, the
+  strength in percent, five zeros, and 1 for "on" or 0 for "off". **It has no time.** Each of the eight programs counts the time
+  itself and sends a 0 at the end [disassembly]: `VibrationDevice.Vibrate(1000 ms)` sends the two 1.000 s apart, from 64-bit and from
+  32-bit programs [measured]. So the last number must not be taken for milliseconds, and an "off" must not be left out: the motor
+  would run for a time of our own, whatever the program wanted.
+- **One motor, many programs**: who has started it last can stop it. The shell's "off" 35 ms after a touch of the navigation bar
+  does not end what an app has begun in between. It also stops when the handle with which it was started is closed, and when the process
+  dies. Other requests, and other numbers in these places, are refused and named in the log.
+- **To the app**: `V <strength>`, and `V 0` at the end. The state is one word that is changed without a lock, and the host tells what is
+  new when it looks. So a program never waits for the app; a start and its end always arrive both, however close they are; and of
+  20000 requests in a row, which take 0.1 s, the app hears a few hundred [measured]. A message for each (`tell_display`) took 29 s for them, for
+  there is one place for messages, and everybody waits until it is free [measured].
+- **The app** (`Motor.kt`) lets the motor run for 30 ms at least, for a shorter pulse is hardly felt, and for 10 s at most; Windows' API
+  has a limit of 5 s [disassembly]. It counts as media for Android, like the sound. If Windows ends while the motor runs, it stops
+  [measured]. A phone without a motor is passed on (`POCKETNT_MOTOR=0`): there is no device then.
+- **The navigation bar**: ShellChrome reads `HKLM\SYSTEM\TOUCH\BUTTONS` when it starts: `Vibrate`, `Intensity` (percent), `Duration` (ms).
+  On a real phone they come from its maker; the image has the empty key, and nothing vibrates without `Vibrate`. The kernel writes 1, 80
+  and 35 where a value is missing. What is there stays, for Settings → Personalization writes `Vibrate` [disassembly].
+  The app received the end 35 to 38 ms after the start in ten touches [measured, app].
+- **What needs nothing**: `HapticFeedbackSupported` counts as "yes" if it is missing. `RingerVibrateState` is 3 in the image: 0 is
+  neither ringing nor vibrating, 1 only vibrating, 2 only ringing, 3 both [disassembly]. It belongs to the user.
+  It does not silence `VibrationDevice`: a program vibrates with 0 and 2 as with 3 [measured]. The app's own switch, "Allow Windows vibration", stops everything.
+- Test `haptics`: the answers of the device to a 64-bit and a 32-bit program, the values for the shell, and what a display is told
+  of vibrations of several lengths, of two programs at once, of a handle that is closed and a process that is killed.
+  The virtual machines have no motor: what it feels like can only be tried on a phone.

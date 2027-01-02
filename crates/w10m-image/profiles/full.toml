@@ -165,7 +165,7 @@ reason = "as BootPrep.exe does; profile of LocalSystem"
 [[ours]]
 path = 'Windows\System32\pntd3d.dll' # the kernel and the app look for this name
 source = 'work/build/driver/pntd3d.dll'
-sha256 = 'e3761e16972d515940607a208433f14e0d90aee6759bc5a3babf2aaf84890256'
+sha256 = '87922d5273b84f71b4805e2c35374c386ef5031d97e37d6d7c511536e9086959'
 rights_of = 'Windows\System32\d3d10warp.dll'
 made_by = 'kernel/driver/umd/build.sh'
 reason = "Direct3D 11 driver for the phone's GPU; Start uses it if the user switches it on"
@@ -173,7 +173,7 @@ reason = "Direct3D 11 driver for the phone's GPU; Start uses it if the user swit
 [[ours]]
 path = 'Windows\SysArm32\pntd3d.dll'
 source = 'work/build/driver/arm/pntd3d.dll'
-sha256 = 'd2df73c4909d9bf5d3d82d935b7705c53bb7f42549c9e455942e25e93efdec31'
+sha256 = '18ce3a5f37690e6e8ab704bd6e7bc31b63bdadf49c74b3d0be769285bea1745f'
 rights_of = 'Windows\SysArm32\d3d10warp.dll'
 made_by = 'kernel/driver/umd/build.sh'
 reason = "the same for 32-bit programs: only those that POCKETNT_GPU names use it, and the app names none"
@@ -188,10 +188,35 @@ rights_of = 'Windows\System32\AudioSes.dll'
 made_by = 'kernel/driver/speaker/build.sh'
 reason = "Windows' audio endpoint: hands over what the audio engine has mixed, for Android to play"
 
+# The other way round: the kernel announces it only together with pntspeaker.dll.
+[[ours]]
+path = 'Windows\System32\pntmic.dll' # the name is in the kernel
+source = 'work/build/driver/microphone/pntmic.dll'
+sha256 = '42535202e5fb20dae79700626fa8fdf4532e5194c7c024a18427be0fb587ca2a'
+rights_of = 'Windows\System32\AudioSes.dll'
+made_by = 'kernel/driver/microphone/build.sh'
+reason = "Windows' audio endpoint for recording: what the phone's microphone hears, for Camera's videos and other programs"
+
+[[ours]]
+path = 'Windows\System32\pntaac.dll'
+source = 'work/build/driver/aac/pntaac.dll'
+sha256 = '36925eabbe104a23e1d8a4ea462e4f95d7810e316f161c1f3233f583b07ca934'
+rights_of = 'Windows\System32\mfcore.dll'
+made_by = 'kernel/driver/aac/build.sh'
+reason = "open-source AAC Audio ReMuxer and Decoder MFT (FAAD2) so Voice Recorder can save and play back .m4a recordings"
+
+[[ours]]
+path = 'Windows\SysArm32\pntaac.dll'
+source = 'work/build/driver/aac/arm/pntaac.dll'
+sha256 = '7cc575f87f1773822dde5efb5b5d3b3ae42dfff8a016ff37785c61edad2cf4a7'
+rights_of = 'Windows\SysArm32\mfcore.dll'
+made_by = 'kernel/driver/aac/build.sh'
+reason = "32-bit AAC Audio ReMuxer and Decoder MFT (FAAD2) for 32-bit Media Foundation apps"
+
 [[ours]]
 path = 'Windows\System32\pntcamera.dll' # the name is in the kernel, and in the DLL itself: another output name, another hash
 source = 'work/build/driver/camera/pntcamera.dll'
-sha256 = 'c055b47f4f45f17bee93b34f8c7db1af4b7df36bccfb0cf0ba35bd49f29710b4'
+sha256 = '1a697cf09b9b5c72d168b165f3edd73baf8fddce4964f96262072f403ce53ed1'
 rights_of = 'Windows\System32\mfcore.dll'
 made_by = 'kernel/driver/camera/build.sh'
 reason = "the phone's cameras for Media Foundation"
@@ -199,10 +224,26 @@ reason = "the phone's cameras for Media Foundation"
 [[ours]]
 path = 'Windows\SysArm32\pntcamera.dll'
 source = 'work/build/driver/camera/arm/pntcamera.dll'
-sha256 = 'e8140aa378c13062495570c86a6c01fff533d6df29bfb984bc6272bed72b6ff2'
+sha256 = '7408c6149a2cffb56e89ffae17fa2275ca30d86bc58b2fcb51b424341d577bfa'
 rights_of = 'Windows\SysArm32\mfcore.dll'
 made_by = 'kernel/driver/camera/build.sh'
 reason = "the same for 32-bit programs, Windows' own Camera among them: without it they get 80040154"
+
+[[ours]]
+path = 'Windows\System32\pntvideo.dll' # the name is in the kernel, and in the DLL itself
+source = 'work/build/driver/video/pntvideo.dll'
+sha256 = '41838dbe5f8532f190fa1ea02f236a7e85ff67a5a6d0c09be76597431525ce88'
+rights_of = 'Windows\System32\mfcore.dll'
+made_by = 'kernel/driver/video/build.sh'
+reason = "H.264 for Media Foundation, decoded and encoded by the phone: videos play in Photos, and have small pictures; Camera records them"
+
+[[ours]]
+path = 'Windows\SysArm32\pntvideo.dll'
+source = 'work/build/driver/video/arm/pntvideo.dll'
+sha256 = 'b9248aa20342918f24a05b25d1a5250219aa597ba84f6e8c114ba5f3cc8584d8'
+rights_of = 'Windows\SysArm32\mfcore.dll'
+made_by = 'kernel/driver/video/build.sh'
+reason = "the same for 32-bit programs, of which Photos and Camera are two"
 
 # Only a kernel that sets bit 29 of the process parameters (kernel/src/boot.cpp) makes ntdll look into this directory.
 [[ours]]
@@ -386,6 +427,11 @@ start = "demand"
 reason = "addresses, data usage, a cache, other devices, accounts of older phones: Start does without, settings may ask"
 
 [[service]]
+names = ["MEDIADATASVC"]
+start = "demand"
+reason = "the media library's, and ARM32: with Microsoft's own value it starts at every boot. ZMediaLib_Client.dll starts it when a program asks, an XNA game for one"
+
+[[service]]
 names = ["RILAdaptation", "WwanSvc", "WlanSvc", "UtkService", "SmsRouter", "MsgSmsTransportSvc", "icssvc", "WiFiConnSvc", "WFDSConMgrSvc", "KeepWiFiOnSvc"]
 start = "disabled"
 reason = "SIM, messages over the modem, Wi-Fi and tethering: there is no such device, Android has them; wifi.toml lets WlanSvc start. Wcmsvc is not here and starts by itself, as Microsoft has it: 64-bit WinHTTP and every WebView ask it for a connection, nobody starts it, and without it no page loads (0 of 4 on demand, 4 of 4 like this). It needs a kernel that knows its WMI event; with an older one it ends with code 4200. PhoneSvc is not here: PhoneOm.dll waits without a limit for the state that only it publishes (WNF 1188063da3bc3875), and with it the licence page of oobe.exe; it runs without a modem"
@@ -419,11 +465,6 @@ reason = "file sharing, IPsec and connection sharing need network drivers: Andro
 names = ["vmicguestinterface", "vmicheartbeat", "vmickvpexchange", "vmicshutdown", "vmictimesync", "vmicvmsession"]
 start = "disabled"
 reason = "guest services of Hyper-V"
-
-[[service]]
-names = ["MEDIADATASVC"]
-start = "disabled"
-reason = "its MediaDataService.dll is ARM32 (docs/research/04-arm32.md): take this rule out when ARM32 works"
 
 [[service]]
 names = ["NetSetupSvc", "WSearch"]
@@ -546,7 +587,7 @@ reason = "with memory at its limit and no app left to end, Windows would let the
 [[ours]]
 path = 'Programs\W10M\setup.exe'
 source = 'work/build/w10m-apps/setup.exe'
-sha256 = '6ad2e47b66cc81142f2c74fc56f416199b0723567b806b9283851aaa2fd4d560'
+sha256 = 'ffaca5db536c46dd75f2ffcc60f366c04e63d0fe410366a76849151cc97c3fcd'
 made_by = 'apps/build.py setup'
 reason = "the service W10MApps: docs/research/11-apps.md"
 

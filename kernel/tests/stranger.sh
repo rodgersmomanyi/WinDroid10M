@@ -1,10 +1,11 @@
 # On the device, as root: stranger.sh DIR WINROOT: runs C:\t\stranger.exe where another device can reach it. Two network
 # namespaces of our own with a cable between them; the network of the device is not touched. The kernel runs as whoever
 # owns DIR. First as always, then with POCKETNT_NET_OPEN=1, which shows that what is missing the first time was sent.
+# At the end a network whose IPv6 leads nowhere.
 cd "$1" || exit 1
 root=$2 owner=$(stat -c %u "$1")
-unshare -n sleep 60 & here=$!
-unshare -n sleep 60 & there=$!
+unshare -n sleep 90 & here=$!
+unshare -n sleep 90 & there=$!
 trap 'kill $here $there 2> /dev/null' EXIT
 sleep 0.5
 at_here() { nsenter -t $here -n -- "$@"; }
@@ -39,4 +40,11 @@ for open in 0 1; do
     kill $answers 2> /dev/null
     cat stranger.out
 done
+echo "IPv6 without a way out"
+at_here ip link add silent type dummy
+at_here ip link set silent up
+at_here ip -6 route add 2001:db8:dead::/48 dev silent src 2001:db8::1
+at_there nc -l -p 6000 true > /dev/null 2>&1 & answers=$!
+at_here su "$owner" timeout -s KILL 60 ./pocketnt --root "$root" --log k.log -v 'C:\t\stranger.exe' 6 2>&1 < /dev/null
+kill $answers 2> /dev/null
 rm -f stranger.out

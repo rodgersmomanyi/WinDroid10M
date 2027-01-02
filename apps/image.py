@@ -5,7 +5,7 @@ It builds nothing: it takes the files of work/apps/out/packages as they are, whi
 image.py --same: says whether the drive in the VM (GDIR) has exactly the delivered files, by their checksums."""
 import hashlib, json, os, shutil, subprocess, sys
 W = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-APPS, OUT = ['calculator', 'photos', 'notes', 'clock', 'camera'], f'{W}/work/build/w10m-apps'
+APPS, OUT = ['calculator', 'photos', 'notes', 'clock', 'camera', 'settings'], f'{W}/work/build/w10m-apps'
 if '--browser' in sys.argv: APPS.append('browser'); sys.argv.remove('--browser')  # with it the browser is the default for web pages
 if sys.argv[1:] == ['--same']:
     drive = os.environ['GDIR'] + '/core/Programs/W10M'; adb = [os.path.expanduser('~/Library/Android/sdk/platform-tools/adb'), '-s', os.environ.get('DEV', '127.0.0.1:6521'), 'shell']

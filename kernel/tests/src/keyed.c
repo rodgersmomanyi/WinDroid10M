@@ -1,6 +1,7 @@
 // Keyed mutexes (win32k/dxgk_mutex.cpp): whose turn it is with a shared texture, what goes from one holder to the next,
 // and what the others get when a holder ends. The other process is ended by this one, or with "outside" by a signal.
 // Also that every byte of a display mode is filled in: dxgi.dll takes a bit of the last four for stereo, and drops the mode.
+// And that a graphics service nobody has written does not make its caller a GUI thread, like the others of its kind.
 // link: kernelbase.dll win32u.dll
 #include "test.h"
 
@@ -54,6 +55,7 @@ IMPORT u32 NtGdiDdDDIAcquireKeyedMutex2(Acquire*);
 IMPORT u32 NtGdiDdDDIReleaseKeyedMutex2(Release*);
 IMPORT u32 NtGdiDdDDIDestroyKeyedMutex(const u32*);
 IMPORT u32 NtGdiDdDDIGetDisplayModeList(Modes*);
+IMPORT u32 NtGdiDdDDINetDispStopSessions(void*);  // Miracast: not implemented
 #define AT(type, field, at) _Static_assert(__builtin_offsetof(type, field) == at, "not as in Windows")
 AT(Create, mutex, 0xC); AT(Create, flags, 0x1C); AT(Open, size, 0x10); AT(Acquire, fence, 0x18); AT(Acquire, size, 0x28);
 AT(Release, fence, 0x10); AT(Release, size, 0x20); AT(OpenTexture, resource, 0x50); AT(OpenTexture, mutex, 0x54); AT(OpenTexture, fence, 0x64);
@@ -172,6 +174,10 @@ void start(void) {
     device = d.device;
 
     modes();
+    u8* teb;
+    __asm__("mov %0, x18" : "=r"(teb));
+    s = NtGdiDdDDINetDispStopSessions(0);
+    say("not implemented: %x, a GUI thread: %d\n", s, *(u64*)(teb + 0x78) != 0);  // Win32ThreadInfo
     u32 global, data = 0, first = create(0, &global), again = open_it(global);
     u64 fence = 99;
     say("another key: %x\n", acquire(first, 1, 50, 0, 0));

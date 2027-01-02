@@ -3,6 +3,7 @@
 #include "registry_index.hpp"
 
 #include "nt/camera.hpp"
+#include "nt/video.hpp"
 #include "nt/colors.hpp"
 #include "nt/keywatch.hpp"
 #include "nt/nsi.hpp"
@@ -13,6 +14,9 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 
 #include <algorithm>
 #include <cstring>
@@ -25,6 +29,7 @@
 #include "owner.hpp"
 #include "log.hpp"
 #include "thread.hpp"
+#include "nt/microphone.hpp"
 #include "nt/sound.hpp"
 #include "win32k/session.hpp"
 
@@ -1583,6 +1588,18 @@ NTSTATUS reg_set_value(RegNode& n, const std::u16string& name, u32 type, const u
     return st::SUCCESS;
 }
 
+std::shared_ptr<RegNode> reg_make(const std::u16string& path) {
+    std::shared_ptr<RegNode> n;
+    bool made;
+    for (size_t end = path.find(u'\\', std::size(u"\\REGISTRY\\MACHINE\\") - 1);; end = path.find(u'\\', end + 1)) {
+        if (!nt_success(reg_create(path.substr(0, end), 0, u"", n, made))) return nullptr;
+        if (end == path.npos) return n;
+    }
+}
+void reg_set_text(const std::shared_ptr<RegNode>& n, const std::u16string& name, const std::u16string& text, u32 type) {
+    if (n) reg_set_value(*n, name, type, reinterpret_cast<const u8*>(text.c_str()), text.size() * 2 + 2);
+}
+
 NTSTATUS reg_delete_value(RegNode& n, const std::u16string& name) {
     RegistryWriter lk;
     reg_load(n);
@@ -1601,6 +1618,131 @@ NTSTATUS reg_delete_value(RegNode& n, const std::u16string& name) {
         }
     }
     return 0xC0000034;
+}
+
+// Windows' own Wi-Fi service and ours beside it (docs/research/10-wifi.md, section 4). The image has the first switched off and does
+// not know the second, whose file comes with the app. Where the file is, the drive gets what an image gets that is made with
+// crates/w10m-image/profiles/wifi.toml; an image that knows the service has said all of this itself. Nothing of it is kept: what
+// somebody changes in Windows, WlanSvc switched off for instance, comes after it, and without the file all is as it was.
+static void wifi_services(RegNode& machine, RegNode& control_set) {
+    RegNode& services = ensure(control_set, u"Services", false);
+    RegNode* wlan = reg_child(services, u"WlanSvc");
+    if (!wlan || reg_child(services, u"pntwifi") || access(path_on_c(u"\\Windows\\System32\\pntwifi.dll").c_str(), F_OK) != 0) return;
+    RegNode* lists = &machine;
+    for (const char16_t* k : {u"SOFTWARE", u"Microsoft", u"Windows NT", u"CurrentVersion", u"Svchost"}) lists = &ensure(*lists, k, false);
+    auto set_list = [](RegNode& n, const std::u16string& name, std::initializer_list<std::u16string> all) {
+        std::u16string z;
+        for (const std::u16string& one : all) z += one + u'\0';
+        z.push_back(0);
+        reg_set_value(n, name, reg::REG_MULTI_SZ, reinterpret_cast<const u8*>(z.data()), z.size() * 2);
+    };
+    // Both into the group netsvcs, whose process runs in any case: Android counts processes.
+    auto move = [&](const char16_t* list, const std::u16string& service, bool in) {
+        const RegValue* v = reg_value(*lists, list);
+        if (!v || v->type != reg::REG_MULTI_SZ) return;
+        const std::u16string old(reinterpret_cast<const char16_t*>(v->data.data()), v->data.size() / 2);
+        std::u16string now;
+        for (size_t at = 0, end; at < old.size() && old[at]; at = end + 1) {
+            end = std::min(old.find(u'\0', at), old.size());
+            if (const std::u16string one = old.substr(at, end - at); upcase(one) != upcase(service)) now += one + u'\0';
+        }
+        if (in) now += service + u'\0';
+        now.push_back(0);
+        reg_set_value(*lists, list, reg::REG_MULTI_SZ, reinterpret_cast<const u8*>(now.data()), now.size() * 2);
+    };
+    const std::u16string host = u"%SystemRoot%\\system32\\svchost.exe -k netsvcs";
+    move(u"LocalSystemNetworkRestricted", u"WlanSvc", false);
+    move(u"netsvcs", u"WlanSvc", true);
+    move(u"netsvcs", u"pntwifi", true);
+    set_dword(*wlan, u"Start", 2);  // as Microsoft's package has it
+    set_sz(*wlan, u"ImagePath", host, reg::REG_EXPAND_SZ);
+    set_list(*wlan, u"DependOnService", {u"RpcSs"});  // without the driver nativewifip: the kernel answers in its place
+    RegNode* page = &control_set;  // the Wi-Fi tile and page take their list from here
+    for (const char16_t* k : {u"Control", u"NetworkUxManager", u"Windows.Networking.UX.Internal.WlanMediaManager"}) page = &ensure(*page, k, false);
+    set_dword(*page, u"Active", 1);
+
+    RegNode& ours = ensure(services, u"pntwifi", false);
+    set_dword(ours, u"Type", 0x20);
+    set_dword(ours, u"Start", 2);
+    set_dword(ours, u"ErrorControl", 1);
+    set_sz(ours, u"ImagePath", host, reg::REG_EXPAND_SZ);
+    set_sz(ours, u"ObjectName", u"LocalSystem");
+    set_list(ours, u"DependOnService", {u"WlanSvc"});
+    set_list(ours, u"RequiredPrivileges", {u"SeChangeNotifyPrivilege", u"SeImpersonatePrivilege"});
+    set_sz(ensure(ours, u"Parameters", false), u"ServiceDll", u"%SystemRoot%\\System32\\pntwifi.dll", reg::REG_EXPAND_SZ);
+    // SERVICE_FAILURE_ACTIONS: when Android has ended their process, this one is started after 1 second, then 5, then every 30, and
+    // WlanSvc with it, which it depends on. Without this Wi-Fi was still gone after four minutes (docs/research/10-wifi.md, 10).
+    constexpr u32 kDay = 86400, kRestart = 1;
+    const u32 again[] = {kDay, 0, 0, 3, 20, kRestart, 1000, kRestart, 5000, kRestart, 30000};
+    reg_set_value(ours, u"FailureActions", reg::REG_BINARY, reinterpret_cast<const u8*>(again), sizeof again);
+}
+
+// The endpoint of the microphone. AudioEndpointBuilder makes endpoints for devices with a plugin (nt/sound.cpp), but only
+// ones that play: it reads the direction for the name, and leaves the data flow at 0. So this one is there from the
+// beginning, with what it writes for the loudspeaker, and nt/microphone.cpp announces it as one of an earlier session.
+static void recording_endpoint(RegNode& machine) {
+    RegNode* all = &machine;
+    for (const char16_t* k : {u"SOFTWARE", u"Microsoft", u"Windows", u"CurrentVersion", u"MMDevices"}) all = &ensure(*all, k, false);
+    // The service writes this at its first start, and before that removes the endpoints that it finds.
+    set_sz(*all, u"DataVersion", u"10.0." + widen(std::to_string(g_config.build)));
+    all = &ensure(ensure(*all, u"Audio", false), u"Capture", false);
+    RegNode& endpoint = ensure(*all, microphone_plugin::kEndpoint, false);
+    set_dword(endpoint, u"DeviceState", 1);  // active
+    RegNode& p = ensure(endpoint, u"Properties", false);
+    const std::u16string id = std::u16string(u"{0.0.1.00000000}.") + microphone_plugin::kEndpoint;
+    set_sz(p, u"{a45c254e-df1c-4efd-8020-67d146a850e0},2", u"Microphone");
+    set_sz(p, u"{a45c254e-df1c-4efd-8020-67d146a850e0},24", u"ROOT");
+    set_sz(p, u"{b3f8fa53-0004-438e-9003-51a46e139bfc},2", u"{1}." + std::u16string(microphone_plugin::kDevice));
+    set_sz(p, u"{b3f8fa53-0004-438e-9003-51a46e139bfc},6", u"Phone");
+    set_sz(p, u"{259abffc-50a7-47ce-af08-68c9a7d73366},12", u"%windir%\\system32\\mmres.dll,-3014");
+    set_sz(p, u"{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},8", u"{DFF21BE1-F70F-11D0-B917-00A0C9223196}");  // KSNODETYPE_MICROPHONE
+    set_sz(p, u"{9c119480-ddc2-4954-a150-5bd240d454ad},1", u"\\\\?\\SWD#MMDEVAPI#" + id + u"#{2eef81be-33fa-4800-9670-1cd474972c3f}");
+    set_sz(p, u"{9c119480-ddc2-4954-a150-5bd240d454ad},2", u"SWD\\MMDEVAPI\\" + id);
+    // The device with the plugin. The service removes an endpoint whose device it does not find.
+    std::u16string device = microphone_plugin::kDevice;
+    std::replace(device.begin(), device.end(), u'\\', u'#');
+    set_sz(p, u"{12d83bd7-cf12-46be-8540-812710d3021c},3", u"\\\\?\\" + device + u"#{9f2f7b66-65ac-4fa6-8ae4-123c78b89313}");
+    set_dword(p, u"{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},0", 4);  // the form: Microphone
+    set_dword(p, u"{b3f8fa53-0004-438e-9003-51a46e139bfc},0", 1);
+    auto variant = [&](const char16_t* name, u32 type, std::initializer_list<u8> data) {  // as PROPVARIANTs are kept: type, 1, data
+        std::vector<u8> v = {static_cast<u8>(type), 0, 0, 0, 1, 0, 0, 0};
+        v.insert(v.end(), data);
+        reg_set_value(p, name, reg::REG_BINARY, v.data(), static_cast<u32>(v.size()));
+    };
+    constexpr u32 kBool = 0xB, kBlob = 0x41, kClass = 0x48;
+    variant(u"{12d83bd7-cf12-46be-8540-812710d3021c},1", kClass, {0x37, 0x4c, 0x1e, 0x8d, 0x92, 0x5a, 0x6b, 0x4f, 0xb3, 0x08, 0xe6, 0x4f, 0x21, 0x7c, 0x90, 0x5d});
+    variant(u"{b3f8fa53-0004-438e-9003-51a46e139bfc},24", kBool, {0xff, 0xff, 0, 0});
+    variant(u"{b3f8fa53-0004-438e-9003-51a46e139bfc},27", kBool, {0, 0, 0, 0});
+    variant(u"{e4870e26-3cc5-4cd2-ba46-ca0a9a70ed04},1", kBlob, {0xa0, 0x86, 1, 0, 0, 0, 0, 0});  // a period of 10 ms
+    // When it was last connected, a SYSTEMTIME: today. Without one it cannot become the default device.
+    const time_t now = time(nullptr);
+    tm day;
+    gmtime_r(&now, &day);
+    const u32 year = static_cast<u32>(day.tm_year) + 1900;
+    variant(u"{b3f8fa53-0004-438e-9003-51a46e139bfc},15", kBlob,
+            {static_cast<u8>(year), static_cast<u8>(year >> 8), static_cast<u8>(day.tm_mon + 1), 0, static_cast<u8>(day.tm_wday), 0,
+             static_cast<u8>(day.tm_mday), 0, 0, 0, 0, 0, 0, 0, 0, 0});
+    // WAVEFORMATEXTENSIBLE, 48000 Hz, stereo: what the plugin gives (16 bits), and what the engine makes of it (float). Of all,
+    // and with the modes DEFAULT (2) and RAW (3), of which a recording endpoint has the second. If one is missing Audiosrv asks
+    // the hardware's topology, which a plugin does not have, and refuses with "unsupported format".
+    variant(u"{f19f064d-082c-4e27-bc73-6882a1bb8e4c},0", kBlob, {0xfe, 0xff, 2, 0, 0x80, 0xbb, 0, 0, 0, 0xee, 2, 0, 4, 0, 16, 0, 22, 0, 16, 0, 3, 0, 0, 0,
+                                                                 1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71});
+    for (const char16_t* name : {u"{e4870e26-3cc5-4cd2-ba46-ca0a9a70ed04},0", u"{3d6e1656-2e50-4c4c-8d85-d0acae3c6c68},2", u"{3d6e1656-2e50-4c4c-8d85-d0acae3c6c68},3",
+                                 u"{624f56de-fd24-473e-814a-de40aacaed16},2", u"{624f56de-fd24-473e-814a-de40aacaed16},3"})
+        variant(name, kBlob, {0xfe, 0xff, 2, 0, 0x80, 0xbb, 0, 0, 0, 0xdc, 5, 0, 8, 0, 32, 0, 22, 0, 32, 0, 3, 0, 0, 0,
+                              3, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71});
+}
+
+// Media Foundation records with a buffer of 10 ms if a program wants no delay, as Camera does, and what does not fit in is lost.
+// Encoding a picture of a video in software takes longer than that. This value of its own, in 100 ns, is the length instead; it
+// is no delay, for the sound is still taken out as soon as it is there.
+static void recording_buffer(RegNode& machine) {
+    for (const bool wow32 : {false, true}) {
+        RegNode* k = &ensure(machine, u"SOFTWARE", false);
+        if (wow32) k = &ensure(*k, u"WowAA32Node", false);
+        for (const char16_t* name : {u"Microsoft", u"Windows Media Foundation", u"Platform", u"SAC"}) k = &ensure(*k, name, false);
+        set_dword(*k, u"PullModeBufferDuration", 10'000'000);
+    }
 }
 
 // The hives, and what is different here from the phone that they are of. All without the journal.
@@ -1677,13 +1819,69 @@ static void mount_all() {
     ensure(*installer, u"Folders", false);
     ensure(ensure(ensure(*installer, u"UserData", false), u"S-1-5-18", false), u"Patches", false);
 
-    // Sound: the class of our endpoint plugin (driver/speaker), which Windows' audio service loads below its mixer.
-    if (speaker_is_on_the_drive()) {
+    // Sound: the classes of our endpoint plugins (driver/speaker, driver/microphone), which Windows' audio service loads below its mixer.
+    auto plugin = [&](const char16_t* id, const char16_t* file) {
         RegNode* cls = &machine;
-        for (const std::u16string& k : {std::u16string(u"SOFTWARE"), std::u16string(u"Classes"), std::u16string(u"CLSID"), std::u16string(speaker::kClass), std::u16string(u"InprocServer32")})
-            cls = &ensure(*cls, k.c_str(), false);
-        set_sz(*cls, u"", u"%SystemRoot%\\System32\\" + std::u16string(speaker::kFile), reg::REG_EXPAND_SZ);
+        for (const char16_t* k : {u"SOFTWARE", u"Classes", u"CLSID", id, u"InprocServer32"}) cls = &ensure(*cls, k, false);
+        set_sz(*cls, u"", u"%SystemRoot%\\System32\\" + std::u16string(file), reg::REG_EXPAND_SZ);
         set_sz(*cls, u"ThreadingModel", u"Both");
+    };
+    if (speaker_is_on_the_drive()) plugin(speaker::kClass, speaker::kFile);
+    if (microphone_is_on_the_drive()) {
+        plugin(microphone_plugin::kClass, microphone_plugin::kFile);
+        if (speaker_is_on_the_drive() && apps_are_installed()) recording_endpoint(machine), recording_buffer(machine);
+    }
+    // AAC sound: two transforms of our own in pntaac.dll (driver/aac, made with FAAD2; research/09-camera.md, section 17).
+    // - The decoder has a class of its own and is the one that Preferred names, as ours for H.264 is (video_registry). Microsoft's
+    //   {32D186A7-218F-4C75-8876-DD77273A8999} stays registered as it is.
+    // - The ReMuxer (ADTS <-> raw) is asked for by Microsoft's class id only, so that class is replaced: its InprocServer32 names
+    //   our file instead of MSAudDecMFT.dll. The project's owner decided so for PR 38. Microsoft's file is neither changed nor used.
+    // Only while our file is on the drive. Every process sets these values before the journal is open, so they are in memory and
+    // never on the drive: without the file, Microsoft's path is there again at the next start.
+    {
+        constexpr const char16_t* kAacDecoderId = u"{8C6D1E2A-4F3B-4A79-9E51-2D7A0C8B6E41}";
+        constexpr const char16_t* kAacDecoderBare = u"8C6D1E2A-4F3B-4A79-9E51-2D7A0C8B6E41";
+        constexpr const char16_t* kAacRemuxerId = u"{BBA922ED-0AB7-40A7-9E69-495984866A23}";
+        for (const bool arm32 : {false, true}) {
+            const std::u16string system = arm32 ? u"SysArm32" : u"System32";
+            if (access(path_on_c(u"\\Windows\\" + system + u"\\pntaac.dll").c_str(), F_OK) != 0) continue;
+            const std::u16string classes_path =
+                std::u16string(u"\\REGISTRY\\MACHINE\\SOFTWARE\\Classes\\") + (arm32 ? u"WowAA32Node\\" : u"");
+            const std::u16string mft_root = classes_path + u"MediaFoundation\\Transforms\\";
+
+            // Decoder: own CLSID + Transforms + Categories\audio decoders + Preferred
+            const auto dec_cls = reg_make(classes_path + u"CLSID\\" + kAacDecoderId + u"\\InprocServer32");
+            reg_set_text(dec_cls, u"", u"%SystemRoot%\\System32\\pntaac.dll", reg::REG_EXPAND_SZ);  // wow64.dll maps SysArm32
+            reg_set_text(dec_cls, u"ThreadingModel", u"Both");
+            const auto ours = reg_make(mft_root + kAacDecoderBare);
+            reg_set_text(ours, u"", u"WinDroid AAC Audio Decoder MFT");
+            auto write_audio_types = [&](const char16_t* name, std::initializer_list<u32> subtypes) {
+                static constexpr u8 kRest[12] = {0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71};
+                std::vector<u8> v;
+                v.reserve(subtypes.size() * 32);
+                for (u32 st : subtypes) {
+                    const size_t at = v.size();
+                    v.resize(at + 32);
+                    std::memcpy(v.data() + at, "auds", 4);
+                    std::memcpy(v.data() + at + 4, kRest, 12);
+                    std::memcpy(v.data() + at + 16, &st, 4);
+                    std::memcpy(v.data() + at + 20, kRest, 12);
+                }
+                if (ours) reg_set_value(*ours, name, reg::REG_BINARY, v.data(), static_cast<u32>(v.size()));
+            };
+            write_audio_types(u"InputTypes", {0x00001610u, 0x000000FFu, 0x00001600u});
+            write_audio_types(u"OutputTypes", {0x00000003u, 0x00000001u});
+            reg_make(mft_root + u"Categories\\9ea73fb4-ef7a-4559-8d5d-719d8f0426c7\\" + kAacDecoderBare);
+            const auto pref = reg_make(mft_root + u"Preferred");
+            reg_set_text(pref, u"{00001610-0000-0010-8000-00AA00389B71}", kAacDecoderId);
+            reg_set_text(pref, u"{000000ff-0000-0010-8000-00AA00389B71}", kAacDecoderId);
+            reg_set_text(pref, u"{00001600-0000-0010-8000-00AA00389B71}", kAacDecoderId);
+
+            // ReMuxer: these two values of Microsoft's class, nothing else.
+            const auto remux_cls = reg_make(classes_path + u"CLSID\\" + kAacRemuxerId + u"\\InprocServer32");
+            reg_set_text(remux_cls, u"", u"%SystemRoot%\\System32\\pntaac.dll", reg::REG_EXPAND_SZ);
+            reg_set_text(remux_cls, u"ThreadingModel", u"Both");
+        }
     }
     // Older kernels had a driver of their own for sound, and wrote this file for it. The image has none.
     const std::string ini = path_on_c(u"\\Windows\\system.ini");
@@ -1695,6 +1893,7 @@ static void mount_all() {
     }
 
     camera_registry();
+    video_registry();
 
     // What the Notepad app of the Store would have registered: "Text Document" in the menu New, and the
     // name of the type.
@@ -1769,6 +1968,7 @@ static void mount_all() {
             set_sz(nic, u"NameServer", u"192.0.2.53");
         }
     }
+    wifi_services(machine, ensure(*system, widen(set), false));
     // The image lets the audio services wait for somebody to start them, as without a device they are only more processes.
     // With one they start by themselves again: 2 is the value of Microsoft's packages. Anybody else's choice stays.
     if (speaker_is_on_the_drive() && apps_are_installed())
@@ -1794,25 +1994,87 @@ static void mount_all() {
         if (const RegValue* v = reg_value(*maps, u"Start"); v && v->data.size() == 4 && v->data[0] == 4)
             set_dword(*maps, u"Start", 3);
     }
-    // 3. Tips (WhatsNew.Store.exe) queries DeviceTargetingInfo on startup.
-    RegNode& dti = ensure(ensure(*system, u"Platform", false), u"DeviceTargetingInfo", false);
-    if (!reg_value(dti, u"PhoneManufacturer")) {
-        static constexpr std::pair<const char16_t*, const char16_t*> kDti[] = {
-            {u"PhoneFriendlyName", u"Windows phone"},
-            {u"PhoneManufacturer", u"MicrosoftMDG"},
-            {u"PhoneManufacturerDisplayName", u"Microsoft"},
-            {u"PhoneManufacturerModelName", u"RM-1104_1000"},
-            {u"PhoneModelName", u"Lumia 950"},
-            {u"PhoneHardwareVariant", u"RM-1104"},
-            {u"PhoneHardwareRevision", u"1.0.0.0"},
-            {u"PhoneFirmwareRevision", u"01078.00053.16236.35005"},
-            {u"PhoneSOCVersion", u"8992"},
-            {u"PhoneROMVersion", u"10.0.15254.603"},
-            {u"PhoneMobileOperatorName", u"000-88"},
-            {u"PhoneMobileOperatorDisplayName", u"Open Market"},
-        };
-        for (auto [k, v] : kDti) set_sz(dti, k, v);
+    // 2b. XNA / WP7-WP8 games (Microsoft.Xna.Framework.Media.MediaPlayer -> ZMediaLib_Client)
+    // require MEDIADATASVC (ARM32 MediaDataService.dll, WOW64=1) to be demand-start (3);
+    // full.toml disabled it (4) before ARM32 was ready.
+    if (RegNode* mds = reg_child(services, u"MEDIADATASVC")) {
+        if (const RegValue* v = reg_value(*mds, u"Start"); v && v->data.size() == 4 && v->data[0] == 4)
+            set_dword(*mds, u"Start", 3);
     }
+    // 2c. The bars of the SIM cards in the status bar (nt/ril.cpp): WwanSvc asks for the registration and the signal, and full.toml
+    // disabled it (4) when there was no modem to ask. Of the services that it waits for, the drivers of a real modem are not there.
+    if (RegNode* wwan = reg_child(services, u"WwanSvc")) {
+        if (const RegValue* v = reg_value(*wwan, u"Start"); v && v->data.size() == 4 && v->data[0] == 4) {
+            static constexpr char16_t kNeeds[] = u"RpcSs\0wcmsvc\0";
+            set_dword(*wwan, u"Start", 2);
+            reg_set_value(*wwan, u"DependOnService", reg::REG_MULTI_SZ, reinterpret_cast<const u8*>(kNeeds), sizeof kNeeds);
+        }
+    }
+    // 2d. With that service, Windows knows that there is no SIM card, and PhoneShellUI.dll said so in a dialog at each start ("SIM error").
+    // Android has the card, and a tablet has none: so Microsoft's own policy for this dialog says no. A card with a fault still gets one.
+    {
+        RegNode* policy = &ensure(machine, u"SOFTWARE", false);
+        for (const char16_t* k : {u"Microsoft", u"PolicyManager", u"current", u"device", u"Experience"}) policy = &ensure(*policy, k, false);
+        if (!reg_value(*policy, u"AllowSIMErrorDialogPromptWhenNoSIM")) set_dword(*policy, u"AllowSIMErrorDialogPromptWhenNoSIM", 0);
+    }
+    // 3. Tips (WhatsNew.Store.exe) and Settings -> System -> About (phoneinfo.dll) query DeviceTargetingInfo.
+    // The phone's own maker, model and firmware from Android's properties, preserving any user-customized PhoneFriendlyName.
+    // Every process does this for itself at its start, so only what stays the same while the phone is on may be used here.
+    RegNode& dti = ensure(ensure(*system, u"Platform", false), u"DeviceTargetingInfo", false);
+    if (!reg_value(dti, u"PhoneFriendlyName")) set_sz(dti, u"PhoneFriendlyName", u"Windows phone");
+    auto android_prop = [](const char* name) -> std::string {
+#ifdef __ANDROID__
+        char buf[PROP_VALUE_MAX] = {};
+        if (__system_property_get(name, buf) > 0) {
+            std::string s(buf);
+            while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == ',')) s.pop_back();
+            if (!s.empty() && strcasecmp(s.c_str(), "unknown") != 0) return s;
+        }
+#else
+        (void)name;
+#endif
+        return {};
+    };
+    auto pick = [&](std::initializer_list<const char*> props, const char* fallback) -> std::u16string {
+        for (const char* p : props) {
+            if (std::string v = android_prop(p); !v.empty()) return widen(v);
+        }
+        return widen(fallback);
+    };
+    const std::string mfr = android_prop("ro.product.manufacturer");
+    const std::string brand = android_prop("ro.product.brand");
+    const std::string model = android_prop("ro.product.model");
+    const std::string market = android_prop("ro.product.marketname");
+    std::string display_model = !market.empty() ? market : model;
+    if (!display_model.empty() && !brand.empty() &&
+        strncasecmp(display_model.c_str(), brand.c_str(), brand.size()) != 0) {
+        display_model = brand + " " + display_model;
+    }
+    std::string hw_rev = android_prop("ro.boot.hardware.revision");
+    if (hw_rev.empty()) {
+        std::string rev = android_prop("ro.revision");
+        if (!rev.empty() && rev != "0") hw_rev = rev;
+    }
+    const std::pair<const char16_t*, std::u16string> dti_values[] = {
+        {u"PhoneManufacturer", widen(!mfr.empty() ? mfr : "MicrosoftMDG")},
+        {u"PhoneManufacturerDisplayName", widen(!brand.empty() ? brand : (!mfr.empty() ? mfr : "Microsoft"))},
+        {u"PhoneManufacturerModelName", widen(!model.empty() ? model : "RM-1104_1000")},
+        {u"PhoneModelName", widen(!display_model.empty() ? display_model : "Lumia 950")},
+        {u"PhoneHardwareVariant", widen(!model.empty() ? model : "RM-1104")},
+        {u"PhoneHardwareRevision", widen(!hw_rev.empty() ? hw_rev : "1.0.0.0")},
+        {u"PhoneFirmwareRevision", pick({"ro.build.display.id", "ro.build.id"}, "01078.00053.16236.35005")},
+        {u"PhoneBootLoaderVersion", pick({"ro.bootloader", "ro.build.version.incremental"}, "1.0.0.0")},
+        {u"PhoneRadioSoftwareRevision", pick({"gsm.version.baseband"}, "1.0.0.0")},
+        {u"PhoneRadioHardwareRevision", pick({"ro.soc.model", "ro.hardware"}, "1.0.0.0")},
+        // Not the real one: Media Foundation, the shell and Settings compare it with a list of the chips of Windows phones
+        // (8992, 8994, 8996...), and with any other they take features away.
+        {u"PhoneSOCVersion", u"8992"},
+        {u"PhoneROMVersion", u"10.0.15254.603"},
+        // Whom the phone was sold by, not the network it is in: updates and telemetry read it.
+        {u"PhoneMobileOperatorName", u"000-88"},
+        {u"PhoneMobileOperatorDisplayName", u"Open Market"},
+    };
+    for (const auto& [k, v] : dti_values) set_sz(dti, k, v.c_str());
     // 4. Remove the Windows Phone sideloaded/unsigned app count limit (MaxUnsignedApp) for ARM64 and ARM32.
     for (bool wow32 : {false, true}) {
         RegNode* devreg = &ensure(machine, u"SOFTWARE", false);
@@ -1958,6 +2220,10 @@ static void check_index() {
 // first one has none left. This gives them the numbers from 0 on.
 // SensorService is one of those. Nobody answered Windows.Devices.Sensors.dll then when it asked how the phone is held, and it went
 // on with a handle that it had never set (docs/research/09-camera.md, section 12).
+// EFS, a service in lsass.exe, is another. Whoever asks whether the lock screen wants a PIN (DeviceLockIsPinRequired), as the
+// Action Center does each time it opens or closes, asks it by RPC, and feclient.dll tried three times, 900 ms in all, in the
+// window manager's own thread.
+// And bssvc, the notifications and background tasks of Windows Phone 8 apps: BNSClient.dll got 800706D9, "no such interface".
 static void count_triggers(const std::u16string& service) {
     std::shared_ptr<RegNode> info;
     if (!nt_success(reg_open(u"\\REGISTRY\\MACHINE\\SYSTEM\\CurrentControlSet\\Services\\" + service + u"\\TriggerInfo", false, info))) return;
@@ -2023,8 +2289,10 @@ void registry_init(const std::string& root) {
         std::thread(keep_index).detach();
     }
     sh.lock.unlock();
-    if (first) camera_registry();  // what is as it has to be stays as it is
+    if (first) camera_registry(), video_registry();  // what is as it has to be stays as it is
     if (first) count_triggers(u"SensorService");
+    if (first) count_triggers(u"EFS");
+    if (first) count_triggers(u"bssvc");
     if (first) colors_tell();
     g_set_up = cfg + "POCKETNT.SETUP";
     if (first && g_seen && access(g_set_up.c_str(), F_OK) != 0)

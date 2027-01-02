@@ -478,8 +478,7 @@ void put_frame(Dc& dst, const Rect& to, Bitmap& frame, const Rect& from, bool rg
                 if (!rgba && opaque)
                     for (i32 i = 0; i < n; ++i) out[i] = in[i] | opaque;
                 else if (!rgba) std::memcpy(out, in, size_t(n) * 4);
-                else
-                    for (i32 i = 0; i < n; ++i) out[i] = (in[i] & 0xFF00FF00) | (in[i] >> 16 & 0xFF) | (in[i] & 0xFF) << 16 | opaque;
+                else swizzle_rb_copy(out, in, static_cast<size_t>(n), opaque);
                 continue;
             }
             const i32* col = column.data() + (r.left - at.left);

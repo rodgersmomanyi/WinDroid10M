@@ -10,6 +10,7 @@ import android.media.AudioManager
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import java.io.FileDescriptor
 
 /**
@@ -42,7 +43,7 @@ internal object Speaker {
  */
 class Sound(private val context: Context, private val hint: (Hint) -> Boolean) {
     /** Windows plays, and nothing is heard: each is told once, by `hint` on Sound's thread. False: not now, ask again. */
-    enum class Hint { ANDROID_IS_SILENT, ANOTHER_APP_PLAYS, NO_STREAM }
+    enum class Hint { ANOTHER_APP_PLAYS, NO_STREAM }
 
     private val thread = HandlerThread("sound").apply { start() }
     private val handler = Handler(thread.looper)
@@ -102,7 +103,7 @@ class Sound(private val context: Context, private val hint: (Hint) -> Boolean) {
                 unplugged = false
                 allowed = if (call()) 0 else 100
             }
-            if (now != plays) handler.postDelayed({ settle(now) }, turn, if (now) 700 else 3000)
+            if (now != plays) handler.postAtTime({ settle(now) }, turn, SystemClock.uptimeMillis() + if (now) 700 else 3000)
             apply()
         }
     }
@@ -157,7 +158,7 @@ class Sound(private val context: Context, private val hint: (Hint) -> Boolean) {
 
     private fun look() {
         apply()
-        if (plays) handler.postDelayed(::look, watch, 1000) // the state and Android's volume have no event for us
+        if (plays) handler.postAtTime(::look, watch, SystemClock.uptimeMillis() + 1000) // the state and Android's volume have no event for us
     }
 
     private fun apply() {
@@ -165,7 +166,8 @@ class Sound(private val context: Context, private val hint: (Hint) -> Boolean) {
         Speaker.loudness(speaker, if (unplugged) 0 else allowed)
         val now = when {
             !plays || unplugged -> null
-            audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0 -> Hint.ANDROID_IS_SILENT
+            // The user's own choice, and a volume key shows it: nothing to tell, of the others neither.
+            audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0 -> null
             allowed == 0 -> Hint.ANOTHER_APP_PLAYS
             Speaker.state(speaker) < 0 -> Hint.NO_STREAM
             else -> null

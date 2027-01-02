@@ -47,7 +47,7 @@ protected:
         u64 location_descriptor = ~u64{0};
         CodePtr code_ptr = nullptr;
     };
-    static constexpr size_t FastDispatchTableSize = 0x2000;  // 8192 entries = 128 KiB (L2-friendly on 6 GB+ phones)
+    static constexpr size_t FastDispatchTableSize = 0x4000;  // PocketNT: 16384 entries = 256 KiB (halves vtable/indirect collisions)
     static constexpr size_t FastDispatchSlot(u64 val) {
         return static_cast<size_t>(((val ^ (val >> 13)) >> 1) & (FastDispatchTableSize - 1));
     }

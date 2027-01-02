@@ -2,7 +2,7 @@
 
 **English** · [简体中文](11-apps.zh-CN.md)
 
-State (2026-12-27): all six apps and the service are in the image (from 0.7 on). `apps/build.py` makes the files; `apps/image.py`
+State (2026-12-27; section 8, apps of Windows Phone 7 and 8: 2026-12-31): all six apps and the service are in the image (from 0.7 on). `apps/build.py` makes the files; `apps/image.py`
 collects them in `work/build/w10m-apps` and writes the lists for the image tool.
 
 Marks: [measured] has run in the VM; [static] comes from disassembly, import tables or strings; [inferred] there is no direct
@@ -18,12 +18,13 @@ Chinese, icons of their own.
 
 | App | Version | What it does | What it does not do |
 |---|---|---|---|
-| Calculator+ | 1.0.12 | Standard calculation, memory, history | |
-| Photos+ | 1.0.14 | The pictures in Pictures, Camera Roll and Saved Pictures; zoom, delete, information; opens .jpg .jpeg .png .bmp .gif | |
-| Notes+ | 1.0.20 | Text files, recognises the encoding, search; opens .txt .csv | |
-| Clock+ | 1.0.6 | World clock (106 cities), timer, stopwatch | No sound (section 5) |
-| Camera+ | 1.0.4 | Preview, taking photos, switching cameras (09-camera.md) | |
-| Browser+ | 1.0.9 | One web page at a time, favourites, history | No downloads, does not save passwords, no tabs |
+| Calculator+ | 1.0.13 | Standard calculation, memory, history | |
+| Photos+ | 1.0.15 | The pictures in Pictures, Camera Roll and Saved Pictures; zoom, delete, information; opens .jpg .jpeg .png .bmp .gif | |
+| Notes+ | 1.0.21 | Text files, recognises the encoding, search; opens .txt .csv | |
+| Clock+ | 1.0.7 | World clock (106 cities), timer, stopwatch | No sound (section 5) |
+| Camera+ | 1.0.6 | Preview, taking photos, switching cameras (09-camera.md) | |
+| Browser+ | 1.0.10 | One web page at a time, favourites, history | No downloads, does not save passwords, no tabs |
+| App Settings | 1.0.0 | Opens WinDroid's settings, in Android (12, section 8) | No program, no process; cannot be uninstalled |
 
 Toolkit and how to write them: `apps/common/README.md`. Package name `W10M.X`, publisher `CN=W10M`, family name
 `W10M.X_rsp95p9r8zdam`. The test program `W10M.Probe` does not go into the image.
@@ -443,3 +444,71 @@ the debugging drive, Windows did not go to Start but showed "Choose settings", s
 
 Without the variable, the phone user's own ordinary programs (not in an app container) can still change C:\Programs\W10M, with
 only a log line [measured]. With `POCKETNT_FILES=on` that is refused, too (3.1).
+
+## 8. Apps of Windows Phone 7 and 8 (.xap)
+
+State (2026-12-31): WinDroid installs them from its page for apps, like an .appx. The code is in `Xap.kt` (the package), `Manifests.kt`,
+`kernel/driver/phone8` (a library for the app's folder), `apps/setup` (the capabilities) and the kernel.
+
+### 8.1 Why installing them failed
+
+A game of 2015 showed it, one with a program of its own. Each point only came to light when the one before it was solved. [measured]
+
+| What happened | Why | Now |
+|---|---|---|
+| "Unexpected token (position:TEXT @1:2 …)" on the page | The manifest begins with a byte order mark, as Visual Studio writes them. Android's parser takes one in bytes, not in a text | `Manifests.kt` finds out the encoding, for .appx and bundles as well |
+| Windows' installer refuses the file, `80073CFF` and `8103011A` | It asks for the Store's licence. WinDroid leaves that alone | The app is unpacked and registered as a folder in developer mode, like our own apps (section 2) |
+| The app may use nothing that it declares | The package has no place for `ID_CAP_…` | setup.exe adds them to `RequiredCapabilities` of the package's chamber; the kernel grants those that Windows has for any app, and no others |
+| The game ends at its start: it does not know its product id | `GetTaskHostInfo` knows the answer only for apps that the execution manager has started | our `AgHostSvcs.dll` in the app's folder says it |
+| It ends again: no id of the phone | bnservice.dll makes that id of the firmware's variable `DeviceID`, which did not exist | see 8.4 |
+| Touches are up to 6% beside the finger | Windows makes the window smaller by its bar after the game has asked for the size | the library asks for the whole screen, which such games had on Windows Phone 8 |
+
+### 8.2 What becomes of the file
+
+The folder gets an `AppxManifest.xml` with what `WMAppManifest.xml` says. The name of the package is the product id, as Windows itself names them.
+
+| Kind | Program | `WMAppManifest.xml` | `AgHostSvcs.dll` of ours |
+|---|---|---|---|
+| program of its own ("Modern Native") | the app's | deleted; with it Windows takes the app for a Silverlight one | yes |
+| Silverlight | Windows' `AGHost.exe` | stays, with the version 8.1: the host takes no other in a package | no |
+| XNA | Windows' `AGHost.exe` | as Silverlight | yes |
+
+Since all of them say 8.1, Windows does not do for an app of 7.x what it otherwise does for the sake of old habits. No case is known where that
+matters, except for the one in 8.3.
+
+### 8.3 Games made with XNA
+
+- The host runs a game as one only if `GetTaskInstanceInformation` says that the task is of kind 3. For a package it never does, so our library
+  says it, in `AGHost.exe` only.
+- **Picture and touch were 267 pixels apart.** With a bar on the screen, `PlatformInterop.dll` has Windows put the picture at the top. The
+  place of a touch is moved to fit only for apps older than 8.0, and ours say 8.1. To say 7.1 instead is no way out: the game then hangs before its first line.
+  So our library lets `PlatformInterop.dll` find no bar (the value `IsUserManaged`, in this process only). Then both are in the middle. [measured]
+
+### 8.4 The id of the phone
+
+`DeviceID` is 32 random bytes, made once for each installation and kept beside the drive. It is not Android's id, and nothing of the phone is in it. Only the
+host of bnservice.dll gets it. Anyone else is told that there is no such variable, as before, content protection in mf.dll among them.
+
+### 8.5 What is refused, and limits
+
+- **A file straight from the Store** is encrypted (`WMAppPRHeader.xml`). The page says so; WinDroid does nothing about it.
+- **Trial or bought**: a game that asks the Store gets no licence here and runs as a trial, with what its maker left open in that.
+- x86 files for the emulator, files without their program, and damaged ones are refused with the reason.
+- **20 packages** is the limit for everything from outside the Store (12, section 2). About eight are free, fewer with Android's apps in the list. The page says what to do at `80073D11`.
+- The title may stand in a library (`@AppResLib.dll,-100`). It is read once, in the first language that the library has.
+- **Uninstalling does not free all the space**: Windows leaves the folder of an app that was registered as one in `W10MSideload\Apps`, for an .appx and for a
+  .xap with a program of its own. Those of Silverlight and XNA apps it deletes. Installing the app again uses the same folder. [measured]
+
+### 8.6 [measured]
+
+All in the Android 16 virtual machine. **Nothing of this has been tried on a real phone.** The Silverlight and XNA apps are small ones of our own, no apps of others.
+
+| | Result |
+|---|---|
+| The game: installed, installed again, uninstalled in Windows, installed afresh | `hr=0` each time, and it starts |
+| Played: menus, the first level, the slingshot; to Android's home and back | Works, in the whole screen, touches are exact |
+| Silverlight 7.1 and 8.0 | Start and draw; the button of the 8.0 one counts taps |
+| XNA 7.1, upright and across | Picture in the middle; a tap at (300, 600) arrives at (298, 601) and (301, 601) |
+| XNA 8.0 | Installs, starts and draws; touches measured only with the library before the last |
+| .appx with a byte order mark, in UTF-16, with a blank in a file's name; a bundle; a signed one; a .zip with its frameworks | Installed |
+| Sound of XNA games, sensors, background agents, toasts | **Not tried** |

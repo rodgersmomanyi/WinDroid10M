@@ -277,7 +277,7 @@ std::string encode(const Identity& i) {
     w.num(i.container);
     w.raw(i.source, sizeof(i.source));
     for (auto* s : {&i.user, &i.package, &i.owner, &i.primary_group}) put(w, *s);
-    for (auto* g : {&i.groups, &i.restricted, &i.capabilities}) put(w, *g);
+    for (auto* g : {&i.groups, &i.restricted, &i.capabilities, &i.declared}) put(w, *g);
     w.bytes(i.default_dacl);
     w.num<u32>(static_cast<u32>(i.attributes.size()));
     for (auto& a : i.attributes) {
@@ -299,7 +299,7 @@ std::shared_ptr<const Identity> decode(const std::string& bytes) {
     i->container = r.num<u32>();
     r.raw(i->source, sizeof(i->source));
     for (auto* s : {&i->user, &i->package, &i->owner, &i->primary_group}) *s = get_sid(r);
-    for (auto* g : {&i->groups, &i->restricted, &i->capabilities}) get(r, *g);
+    for (auto* g : {&i->groups, &i->restricted, &i->capabilities, &i->declared}) get(r, *g);
     i->default_dacl = r.bytes();
     for (u32 n = r.num<u32>(); n-- && r.ok;) {
         Attribute a;

@@ -76,8 +76,21 @@ Escape（类型 0），第一个 u32 是编号：
 
 ## 4. 显示时钟
 
-刷新按性能计数器计算，每秒 60 次，第 n 次在 `n * 10^7 / 60`。dwmcore 用 `SetSyncRefreshCountWaitTarget` 说明等哪一次刷新，
-时钟线程只在那一刻醒来，所以空闲时没有定时唤醒。一次翻转从下一次刷新起才算“已显示”，统计按此回答。
+刷新按性能计数器计算，每秒 60 次，除非 `POCKETNT_REFRESH_RATE` 给出 30 到 240 之间的另一个数（别的值不起作用），第 n 次在
+`n * 10^7 / rate`。App 传的是设置“屏幕刷新率”的值；“自动”是手机屏幕在当前分辨率下最快的模式。dwmcore 用
+`SetSyncRefreshCountWaitTarget` 说明等哪一次刷新，时钟线程只在那一刻醒来，所以空闲时没有定时唤醒。一次翻转从下一次刷新起才算“已显示”，
+统计按此回答。
+
+这是我们自己的时钟：频率和手机屏幕相同，相位不同；Android 改变屏幕的刷新率时（省电模式），它仍按自己的频率走。
+
+谁来问刷新率，得到的都是这一个：`NtGdiGetDeviceCaps`（`VREFRESH`）、`NtUserEnumDisplaySettings`、`NtUserQueryDisplayConfig`、
+`NtUserDisplayConfigGetDeviceInfo` 和 `NtGdiDdDDIGetDisplayModeList`。dwmcore 会转告：另一个进程的
+`IDCompositionDevice::GetFrameStatistics` 回答 60 和 120【观察】。`NtGdiDdDDIGetScanLine` 读同一个时钟；垂直消隐是一次刷新的开头，
+所以被消隐唤醒的程序看到扫描线正在那里。测试是 `refresh`。
+
+翻转时，整行的部分尽量一次复制：整个屏幕在 dwm.exe 里要 0.4 至 0.7 ms，逐行复制 0.75 至 1.0 ms【观察，m4client 的“full”，虚拟机，1440x2560】。
+
+时钟更快要多少处理器时间：第 13.11 节。
 
 ## 5. 驱动代码（win32kbase.sys）
 
@@ -118,7 +131,7 @@ Escape（类型 0），第一个 u32 是编号：
 | 输入槽查找窗口 | 驱动自己的句柄表是空的（第 12.3 节），种类 3 的输入槽因此不带窗口。触摸由 `win32k/` 分发，目前没有看到影响 |
 | dxgk Escape 类型 1034（40 字节） | dwm 调用，未知，拒绝 |
 | dxgk Escape 类型 1032（头戴显示器） | 已实现：0 个 |
-| `NtGdiDdDDIGetDisplayModeList` | 已实现：面板唯一的模式（屏幕大小，A8R8G8B8，60 Hz，逐行）；结构按公开文档，未与 15254 的 dxgkrnl 核对 |
+| `NtGdiDdDDIGetDisplayModeList` | 已实现：面板唯一的模式（屏幕大小，A8R8G8B8，第 4 节的刷新率，逐行）；结构按公开文档，未与 15254 的 dxgkrnl 核对 |
 | `NtGdiDdDDIQueryProcessOfferInfo`、`TrimProcessCommitment` | 已实现，回答 0 字节（`OfferAllocations` 没有实现，所以没有提供出去的内存）。结构从调用方 PsmServiceExtHost.dll 的反汇编读出 |
 | `NtGdiDdDDIGetYieldPercentage` | 已实现：有效设备回答 0 %（结构布局 `{hDevice, 百分比@4}` 凭记忆，未核对，也没有测试调用过） |
 | `NtMapCMFModule` | 未实现，目前无影响 |
@@ -208,6 +221,8 @@ App 重新启动 Windows，内核不重建 dwm。结束之前日志里有一行 
 | 7 | 快速失败 0xE0464645，HRESULT 0x80070005 | 创建 Immersive Shell Broker 被拒绝，见下 | 新盘上没有再出现 |
 
 【观察】屏幕为 1080x2400 时，UIX 即使有 HWRPanel.dll 也抛 0xE0554958；1440x2560 时继续。镜像只有 1440x2560 的资源。
+【观察，2026-12-30】启用原生分辨率开关（当时默认关闭，0.8.1 起默认打开）并在 `kernel/src/fs.cpp`（`resolve_nt_path`）中加入回退，将缺失的 `<Name><W>x<H>.dll` 和
+`<W>x<H>/` 目录映射到 `1440x2560`（不修改磁盘上的系统文件）后，Galaxy S25 Edge（`SM-S937B`，Android 17）可以 `1440x3120` 原生分辨率正常进入开始屏幕（“关于”页显示 `1440x3120`）。
 
 **5（FingerKB）**【观察】：`sub_305f60` 遍历“已打开的语言”列表 `{个数, id[]}`（id 低 16 位是语言，位 20–23 是序号），
 读 `HKLM\Software\Microsoft\Input\Locales\loc_%04x\InputMethods\%d` 的 Image、StackId、StackIndex、Label；结果为空时故意写地址 0
@@ -430,6 +445,20 @@ ETW 提供者：`65cacb72-8567-457a-bc48-e16b67fb3e27`（布局）、`8d43f18f-a
 | 设置 | 46 至 57 | 46 % | 7 % | 36 % |
 
 【推断】瓶颈是 Start 自己的绘制：它每帧重画整个屏幕（每帧 3.69 百万像素），设置只移动已有的内容。Vulkan 驱动在 Start 上的收益最大。
+
+**显示时钟更快时**（第 4 节）【观察 2026-12-29，同样的虚拟机，WARP；每秒帧数，和整个 Windows 的处理器时间，m4client 两行只算 dwm.exe；
+手指上下滚动 8 秒，两到三次】：
+
+| 画面 | 60 Hz | 120 Hz | 240 Hz |
+|---|---|---|---|
+| 设置 | 60，56 至 57 % | 117 至 118，111 至 118 % | 179 至 185，175 % |
+| 设置，在 App 里 | 59 至 60，57 至 65 %，App 自己 9 至 10 % | 118 至 119，87 至 95 %，App 自己 14 至 15 % | 没有测 |
+| Start 的应用列表 | 54，433 至 465 % | 60 至 66，452 至 461 % | 没有测 |
+| m4client，一个小方块 | 60，5 至 6 % | 119 至 120，6 至 17 % | 230 至 240，12 至 23 % |
+| m4client，整个屏幕 | 60，92 至 123 % | 118 至 120，196 至 223 % | 没有测 |
+
+所以画面来得及画完的地方，120 Hz 要 1.5 到 2 倍的处理器时间；Start 用 WARP 绘制的地方几乎没有收益。虚拟机的屏幕只有 60 Hz：
+在手机上看起来怎样、耗多少电，还没有见过。
 
 ### 13.12 Vulkan 驱动的研究：Start 为什么每帧重画，能快多少
 

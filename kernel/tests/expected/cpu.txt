@@ -1,2 +1,17 @@
 features: 2 12 18 19 23 24 25 27 29 30 31
+memory: 1, all that Windows has, whole MB
+tables: 4 bytes, 0
+table: 75 bytes, with a byte too few 75 and nothing written, with room 75, one byte more is free
+  version 3.0, the length is right: type 16 of 23 type 17 of 34 type 127 of 4, and the end
+  ACPI: 0, a table 1: 0
+  no room for the question: c0000004, for the answer: c0000023, and how much it needs
+adapter: 1, 26 bytes
+  1010102: 2 0 0 0 0 0
+  1010c: 50 4e 54 0
+  no room: 0, error 122, nothing behind it
+nodes: 1, the highest 0; processors of the first: 1, some, group 0
+  class 37: 0: c0000004 4, 3: c0000004 4, 4: 0 4, 8: 0 4, 10: 0 4, 18: 0 18 entry, 408: 0 18 entry
+  class 3c: 0: c0000004 4, 3: c0000004 4, 4: 0 4, 8: 0 4, 10: 0 10 entry, 18: 0 10 entry, 408: 0 10 entry
+boot time: always the same, for a child too
+this process: started at the same time in the list of all
 [exit 0]

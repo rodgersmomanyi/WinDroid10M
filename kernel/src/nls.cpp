@@ -8,6 +8,7 @@
 
 #include "fs.hpp"
 #include "log.hpp"
+#include "win32k/session.hpp"
 
 namespace pn {
 
@@ -182,12 +183,18 @@ const Language& installed_language() {
         {u"zh-CN", 0x804, 936, 936, u"Microsoft YaHei UI"},
         {u"zh-TW", 0x404, 950, 950, u"Microsoft JhengHei UI", "msjh.ttc"}, {u"en-US", 0x409, 1252, 437}};
     static const Language* const found = [] {
-        for (auto& l : kLanguages) {
+        // The session's first process looks, the others take over what it found: a drive has one language, and to look for
+        // each of the others takes them longer than all their other questions about files at the start.
+        u64& known = win32k::session_slot(win32k::SLOT_LANGUAGE);
+        if (const u64 n = __atomic_load_n(&known, __ATOMIC_RELAXED); n && n <= std::size(kLanguages)) return &kLanguages[n - 1];
+        const Language* l = kLanguages;
+        for (; l + 1 < std::end(kLanguages); ++l) {
             ResolvedPath rp;
-            const std::u16string file = std::u16string(u"C:\\Windows\\System32\\") + l.name + u"\\user32.dll.mui";
-            if (nt_success(resolve_nt_path(file, rp)) && rp.exists) return &l;
+            const std::u16string file = std::u16string(u"C:\\Windows\\System32\\") + l->name + u"\\user32.dll.mui";
+            if (nt_success(resolve_nt_path(file, rp)) && rp.exists) break;
         }
-        return &std::end(kLanguages)[-1];
+        __atomic_store_n(&known, static_cast<u64>(l - kLanguages + 1), __ATOMIC_RELAXED);
+        return l;
     }();
     return *found;
 }

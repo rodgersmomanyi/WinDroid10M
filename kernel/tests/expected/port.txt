@@ -17,4 +17,5 @@ told by a completion port: message 12 with 0 and 40 bytes, number 2 of 101; mess
   its memory: gone, the pipe: ended, 109
 who connects, seen by the server: c0000041, without waiting: 0, message 12, number 1
 who connects, not seen: c0000041, without waiting: 0, message 12, number 1
+a client in the server's process: the server is told that it has gone
 [exit 0]

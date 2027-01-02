@@ -267,7 +267,8 @@ class Camera(private val context: Context) {
                 if (round == mine) again(CameraAccessException(CameraAccessException.CAMERA_ERROR, "no session"))
             }
         }
-        camera.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR, listOf(OutputConfiguration(pictures.surface)), handler::post, callback))
+        if (Build.VERSION.SDK_INT < 28) @Suppress("DEPRECATION") camera.createCaptureSession(listOf(pictures.surface), callback, handler)
+        else camera.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR, listOf(OutputConfiguration(pictures.surface)), handler::post, callback))
         position.enable()
     }
 

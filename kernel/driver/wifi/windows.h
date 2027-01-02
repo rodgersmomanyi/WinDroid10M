@@ -28,6 +28,12 @@ typedef struct { u32 phy, software, hardware; } WlanPhyRadio;  // 1: on, 2: off
 typedef struct { u32 count; WlanPhyRadio one[64]; } WlanRadio;
 typedef struct { u32 mode; const u16* profile; void *ssid, *addresses; u32 type, flags; } WlanConnectionParameters;
 typedef struct { u32 count, index; struct { u16 name[256]; u32 flags; } one[1]; } WlanProfiles;
+typedef struct {
+    u16 profile[256];
+    struct { u32 length; u8 ssid[32]; } ssid;
+    u32 type, points, connectable, why, radios, radio[8], more, quality, secured, authentication, cipher, flags, reserved;
+} WlanNetwork;
+typedef struct { u32 count, index; WlanNetwork one[1]; } WlanNetworks;
 IMPORT u32 WlanOpenHandle(u32, void*, u32*, HANDLE*);
 IMPORT u32 WlanCloseHandle(HANDLE, void*);
 IMPORT u32 WlanEnumInterfaces(HANDLE, void*, WlanInterfaces**);
@@ -38,6 +44,9 @@ IMPORT u32 WlanGetProfileList(HANDLE, const GUID*, void*, WlanProfiles**);
 IMPORT u32 WlanSetProfile(HANDLE, const GUID*, u32, const u16*, const u16*, BOOL, void*, u32*);
 IMPORT u32 WlanDeleteProfile(HANDLE, const GUID*, const u16*, void*);
 IMPORT u32 WlanConnect(HANDLE, const GUID*, const WlanConnectionParameters*, void*);
+IMPORT u32 WlanGetAvailableNetworkList(HANDLE, const GUID*, u32, void*, WlanNetworks**);
+IMPORT u32 WlanGetProfile(HANDLE, const GUID*, const u16*, void*, u16**, u32*, u32*);
+IMPORT BOOL DeviceIoControl(HANDLE, u32, void*, u32, void*, u32, u32*, OVERLAPPED*);
 IMPORT void WlanFreeMemory(void*);
 
 IMPORT HANDLE RegisterServiceCtrlHandlerExW(const u16*, u32 (*)(u32, u32, void*, void*), void*);

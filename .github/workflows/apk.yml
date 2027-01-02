@@ -83,11 +83,11 @@ jobs:
               --ks "$RUNNER_TEMP/windroid10m.jks" \
               --ks-key-alias windroid10m \
               --ks-pass "file:$RUNNER_TEMP/windroid10m.pass" \
-              --min-sdk-version 31 \
+              --min-sdk-version 27 \
               --out "$GITHUB_WORKSPACE/out/$OUT_NAME" \
               "$APK"
             rm -f "$GITHUB_WORKSPACE/out/$OUT_NAME.idsig" "$RUNNER_TEMP/windroid10m.jks" "$RUNNER_TEMP/windroid10m.pass"
-            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --min-sdk-version 31 --print-certs "$GITHUB_WORKSPACE/out/$OUT_NAME"
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --min-sdk-version 27 --print-certs "$GITHUB_WORKSPACE/out/$OUT_NAME"
           else
             echo "::warning::ANDROID_KEYSTORE secret missing; falling back to ephemeral debug-signed APK"
             cp "$APK" "$GITHUB_WORKSPACE/out/$OUT_NAME"

@@ -20,6 +20,7 @@
 #include "../log.hpp"
 #include "../spawn.hpp"
 #include "../syscall.hpp"
+#include "android.hpp"
 #include "condrv.hpp"
 #include "protection.hpp"
 #include "security.hpp"
@@ -295,8 +296,14 @@ NTSYS(NtCreateUserProcess) {
     while (!image_nt.empty() && image_nt.back() == 0) image_nt.pop_back();
     if (image_nt.empty()) return st::INVALID_PARAMETER;
 
-    // The image must be one we can run.
     NTSTATUS s;
+    if (start_android_app(image_nt, ustr(pp, kCmdLine, *gp<u32>(pp + kFlags) & 1), s)) {
+        set_create_state(ci, PsCreateFailOnFileOpen);
+        if (ci) *gp<u64>(ci + 0x10) = 0;  // FileHandle
+        return s;
+    }
+
+    // The image must be one we can run.
     auto sec = open_image_section(image_nt, s);
     if (!sec) {
         set_create_state(ci, s == 0xC000012F || s == st::INVALID_IMAGE_FORMAT ? PsCreateFailExeFormat

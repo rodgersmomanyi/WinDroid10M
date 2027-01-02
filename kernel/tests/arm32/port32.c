@@ -1,5 +1,7 @@
 // ARM32: a port of a 32-bit program, both ends in it. The handle that the server gets has four bytes, not eight. And
 // memory that goes along with messages, as RPC sends what is longer than a page: the program must be able to reach it.
+// Whoever sends a request learns its number, in the message and in the context that went with it, and before the server
+// can answer: CoreMessaging finds by it what an answer belongs to, and only by it can a request be cancelled.
 // link: ntdll.dll kernelbase.dll
 #include "arm32.h"
 typedef struct { u16 bytes, room; const u16* text; } Text;
@@ -42,6 +44,13 @@ static void look(const View* v, u32 word) {
     if (!good && !wrong++) say("a view of %x bytes (%x) has something else in it in round %d\n", v->size, v->valid, word);
 }
 
+// Numbers
+typedef struct { u32 allocated, valid, port, message, sequence, id, callback; } Context;
+enum { kContext = 0x20000000 };
+static Message ask = {4, sizeof ask, 0, 0, 0, 0, 0, 0, 41};
+static Context asked = {kContext, kContext, 0, 0x77, 5, 0, 5};
+static u32 number, in_message, in_context;  // of what the server got last; what the client could see then
+
 static u32 serve(void* unused) {
     union { Message m; u8 room[0x100]; } in;
     for (;;) {
@@ -54,6 +63,8 @@ static u32 serve(void* unused) {
             s = NtAlpcAcceptConnectPort(&mine.there, port, 0, 0, 0, (void*)0x1234, &in.m, 0, 1);
             accepted = s;
         } else if (type == 1) {
+            if (in.m.word == 41) in_message = ask.id == in.m.id, in_context = asked.id == in.m.id;
+            number = in.m.id;
             Message out = {4, sizeof out, 0, 0, 0, 0, in.m.id, 0, in.m.word + 1};
             View v = {kView, 0};
             if (got.valid & kView) look(&got, in.m.word), v = make(port, in.m.word + 1), v.flags = kYoursIsDone | kMineGoes;
@@ -70,12 +81,29 @@ void start(void) {
     HANDLE t = CreateThread(0, 0, serve, 0, 0, 0), client = 0;
     s = NtAlpcConnectPort(&client, &name, 0, &attributes, kRequest, 0, 0, 0, 0, 0, 0);
     say("connected: %x\n", s);
-    Message ask = {4, sizeof ask, 0, 0, 0, 0, 0, 0, 41};
     union { Message m; u8 room[0x100]; } back;
     u32 size = sizeof back;
-    s = NtAlpcSendWaitReceivePort(client, kRequest, &ask, 0, &back.m, &size, 0, 0);
+    Context answered = {kContext};
+    s = NtAlpcSendWaitReceivePort(client, kRequest, &ask, &asked, &back.m, &size, &answered, 0);
     say("asked: %x\n", s);
     say("the answer: %x\n", back.m.word);
+    say("its number while the client waits: in the message %d, in the context %d\n", in_message, in_context);
+    say("and then: %d, %d, in the answer %d, %d\n", ask.id == number, asked.id == number, back.m.id == number, answered.id == number);
+    say("the rest of the contexts: %x %x %d %d, %x\n", asked.valid, asked.message, asked.sequence, asked.callback, answered.message);
+    // As CoreMessaging does it: one call sends, another one takes the answer.
+    Message alone = {4, sizeof alone, 0, 0, 0, 0, 0, 0, 51};
+    Context with = {kContext, kContext, 0, 0x78};
+    s = NtAlpcSendWaitReceivePort(client, 0, &alone, &with, 0, 0, 0, 0);
+    say("only sent: %x\n", s);
+    size = sizeof back;
+    s = NtAlpcSendWaitReceivePort(client, 0, 0, 0, &back.m, &size, &answered, 0);
+    say("the answer: %x, %x, %x\n", s, back.m.word, answered.message);
+    say("its number: %d, %d, in the answer %d, %d\n", alone.id == number, with.id == number, back.m.id == number, answered.id == number);
+    // Nothing is sent: nothing changes.
+    Message bad = {0x40, 0x20, 0, 0, 0, 0, 0, 0, 61};
+    Context kept = {kContext, kContext, 0, 0x79, 6, 0, 6};
+    s = NtAlpcSendWaitReceivePort(client, 0, &bad, &kept, 0, 0, 0, 0);
+    say("not sent: %x, %d %d %d %d\n", s, bad.id, kept.id, kept.sequence, kept.callback);
     u32 actual;
     say("a section: %x\n", NtAlpcCreatePortSection(client, 0, 0, kSize, &section, &actual));
     for (u32 n = 1; n <= kRounds; ++n) {

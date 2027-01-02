@@ -1,4 +1,4 @@
-//! Plays on the phone what Windows' audio engine has mixed.
+//! Plays on the phone what Windows' audio engine has mixed, and gives Windows what the phone hears (`listen`).
 //!
 //! The kernel gives the app the memory that our endpoint plugin fills (`ring`). A thread waits there until Windows
 //! plays, and then opens Android's stream, which fetches the frames by itself. If Android gives no stream, or ends it
@@ -7,7 +7,10 @@
 //! This runs in the app's own process, with which all of Windows would end. So no panic leaves it (`quietly`), the
 //! memory's size cannot change (it is sealed), and what stands in it is checked in `ring`.
 
+pub mod microphone;
 pub mod ring;
+#[cfg(target_os = "android")]
+mod listen;
 
 /// Makes the frames quieter, from `was` percent at the first to `now` percent at the last.
 pub fn soften(frames: &mut [i16], was: i32, now: i32) {
@@ -35,7 +38,6 @@ fn a_change_of_loudness_is_spread() {
 }
 
 #[cfg(target_os = "android")]
-#[allow(improper_ctypes, improper_ctypes_definitions)] // `Player` only passes through
 mod android {
     use super::{ring::{Ring, FRAMES, SIZE}, soften};
     use std::ffi::{c_char, c_int, c_long, c_void, CStr};
@@ -43,31 +45,30 @@ mod android {
     use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::*};
     use std::time::{Duration, Instant};
 
-    type Stream = *mut c_void;
+    pub type Stream = *mut c_void;
     #[link(name = "aaudio")]
     extern "C" {
-        fn AAudio_createStreamBuilder(b: *mut *mut c_void) -> i32;
-        fn AAudio_convertResultToText(r: i32) -> *const c_char;
-        fn AAudioStreamBuilder_setSampleRate(b: *mut c_void, v: i32);
-        fn AAudioStreamBuilder_setChannelCount(b: *mut c_void, v: i32);
-        fn AAudioStreamBuilder_setFormat(b: *mut c_void, v: i32);
-        fn AAudioStreamBuilder_setPerformanceMode(b: *mut c_void, v: i32);
-        fn AAudioStreamBuilder_setUsage(b: *mut c_void, v: i32);
-        fn AAudioStreamBuilder_setContentType(b: *mut c_void, v: i32);
-        fn AAudioStreamBuilder_setDataCallback(b: *mut c_void, f: extern "C" fn(Stream, *const Player, *mut i16, i32) -> c_int, who: *const Player);
-        fn AAudioStreamBuilder_setErrorCallback(b: *mut c_void, f: extern "C" fn(Stream, *const Player, i32), who: *const Player);
-        fn AAudioStreamBuilder_openStream(b: *mut c_void, s: *mut Stream) -> i32;
-        fn AAudioStreamBuilder_delete(b: *mut c_void) -> i32;
-        fn AAudioStream_requestStart(s: Stream) -> i32;
-        fn AAudioStream_requestStop(s: Stream) -> i32;
-        fn AAudioStream_close(s: Stream) -> i32;
-        fn AAudioStream_getFramesPerBurst(s: Stream) -> i32;
-        fn AAudioStream_setBufferSizeInFrames(s: Stream, n: i32) -> i32;
-        fn AAudioStream_getSampleRate(s: Stream) -> i32;
-        fn AAudioStream_getChannelCount(s: Stream) -> i32;
-        fn AAudioStream_getFormat(s: Stream) -> i32;
+        pub fn AAudio_createStreamBuilder(b: *mut *mut c_void) -> i32;
+        pub fn AAudio_convertResultToText(r: i32) -> *const c_char;
+        pub fn AAudioStreamBuilder_setSampleRate(b: *mut c_void, v: i32);
+        pub fn AAudioStreamBuilder_setChannelCount(b: *mut c_void, v: i32);
+        pub fn AAudioStreamBuilder_setFormat(b: *mut c_void, v: i32);
+        pub fn AAudioStreamBuilder_setDirection(b: *mut c_void, v: i32);
+        pub fn AAudioStreamBuilder_setPerformanceMode(b: *mut c_void, v: i32);
+        pub fn AAudioStreamBuilder_setDataCallback(b: *mut c_void, f: extern "C" fn(Stream, *const c_void, *mut c_void, i32) -> c_int, who: *const c_void);
+        pub fn AAudioStreamBuilder_setErrorCallback(b: *mut c_void, f: extern "C" fn(Stream, *const c_void, i32), who: *const c_void);
+        pub fn AAudioStreamBuilder_openStream(b: *mut c_void, s: *mut Stream) -> i32;
+        pub fn AAudioStreamBuilder_delete(b: *mut c_void) -> i32;
+        pub fn AAudioStream_requestStart(s: Stream) -> i32;
+        pub fn AAudioStream_requestStop(s: Stream) -> i32;
+        pub fn AAudioStream_close(s: Stream) -> i32;
+        pub fn AAudioStream_getFramesPerBurst(s: Stream) -> i32;
+        pub fn AAudioStream_setBufferSizeInFrames(s: Stream, n: i32) -> i32;
+        pub fn AAudioStream_getSampleRate(s: Stream) -> i32;
+        pub fn AAudioStream_getChannelCount(s: Stream) -> i32;
+        pub fn AAudioStream_getFormat(s: Stream) -> i32;
     }
-    const I16: i32 = 1;
+    pub const I16: i32 = 1;
     const LOW_LATENCY: i32 = 12;
     const MEDIA: i32 = 1;
     const MUSIC: i32 = 2;
@@ -84,30 +85,77 @@ mod android {
         fn fcntl(fd: c_int, what: c_int, ...) -> c_int;
         fn syscall(n: c_long, ...) -> c_long;
         fn clock_gettime(clock: c_int, t: *mut [i64; 2]) -> c_int;
+        fn dlopen(name: *const c_char, how: c_int) -> *mut c_void;
+        fn dlsym(library: *mut c_void, name: *const c_char) -> *mut c_void;
     }
 
-    fn log(text: &str) {
+    /// Something of a stream that can be chosen since Android 9: a library that names these functions itself would not be loaded on
+    /// Android 8. There every stream is music, and a recording has the source that Android takes for it.
+    ///
+    /// # Safety
+    /// `b` is a stream's builder, and `name` a function for one that takes a number.
+    pub unsafe fn choose(name: &CStr, b: *mut c_void, v: i32) {
+        const NOW: c_int = 2;
+        let f = dlsym(dlopen(c"libaaudio.so".as_ptr(), NOW), name.as_ptr());
+        if !f.is_null() {
+            std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, i32)>(f)(b, v);
+        }
+    }
+
+    pub fn log(text: &str) {
         let text = format!("{text}\0");
         unsafe { __android_log_write(4, c"W10M.sound".as_ptr(), text.as_ptr() as *const c_char) };
     }
 
-    fn now() -> u64 {
+    pub fn now() -> u64 {
         let mut t = [0i64; 2];
         unsafe { clock_gettime(7, &mut t) }; // CLOCK_BOOTTIME
         t[0] as u64 * 1_000_000_000 + t[1] as u64
     }
 
     const FUTEX: c_long = 98;
-    fn wait(word: &AtomicU32, seen: u32, most: Option<Duration>) {
+    pub fn wait(word: &AtomicU32, seen: u32, most: Option<Duration>) {
         let t = most.map(|d| [d.as_secs() as i64, d.subsec_nanos() as i64]);
         unsafe { syscall(FUTEX, word.as_ptr(), 0, seen, t.as_ref().map_or(std::ptr::null(), |t| t.as_ptr()), null_mut::<u32>(), 0) };
     }
-    fn wake(word: &AtomicU32) {
+    pub fn wake(word: &AtomicU32) {
         unsafe { syscall(FUTEX, word.as_ptr(), 1, i32::MAX, null_mut::<i64>(), null_mut::<u32>(), 0) };
     }
 
+    pub fn text_of(result: i32) -> String {
+        unsafe { CStr::from_ptr(AAudio_convertResultToText(result)) }.to_string_lossy().into_owned()
+    }
+
+    /// The memory of this size behind a descriptor of the kernel's, which is closed.
+    pub fn map(fd: c_int, size: usize) -> Option<*mut c_void> {
+        // Memory that ends too early, now or later, would end the app with a signal.
+        const GET_SEALS: c_int = 1034;
+        const SHRINK: c_int = 2;
+        unsafe {
+            let whole = lseek(fd, 0, 2) >= size as i64 && fcntl(fd, GET_SEALS) & (1 << 31 | SHRINK) == SHRINK;
+            let memory = if whole { mmap(null_mut(), size, 3, 1, fd, 0) } else { usize::MAX as *mut c_void };
+            close(fd);
+            (memory as usize != usize::MAX).then_some(memory)
+        }
+    }
+
+    /// # Safety
+    /// `memory` is of `map`, and nothing uses it any more.
+    pub unsafe fn unmap(memory: *mut c_void, size: usize) {
+        munmap(memory, size);
+    }
+
+    /// Puts empty memory in the place of that of `map`. In one step, so that a late call of Android's finds the one or the other.
+    ///
+    /// # Safety
+    /// `memory` is of `map`, with this size.
+    pub unsafe fn empty(memory: *mut c_void, size: usize) {
+        const PRIVATE_FIXED_ANONYMOUS: c_int = 0x02 | 0x10 | 0x20;
+        mmap(memory, size, 3, PRIVATE_FIXED_ANONYMOUS, -1, 0);
+    }
+
     /// What only a fault in here could make: it is logged, and the app goes on without sound.
-    fn quietly<T>(otherwise: T, what: impl FnOnce() -> T) -> T {
+    pub fn quietly<T>(otherwise: T, what: impl FnOnce() -> T) -> T {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(what)).unwrap_or_else(|e| {
             log(&format!("A FAULT: {}", e.downcast_ref::<String>().map(String::as_str).or(e.downcast_ref::<&str>().copied()).unwrap_or("?")));
             otherwise
@@ -133,11 +181,11 @@ mod android {
     // does not always wait, and Oboe knows of phones where even `fetch` comes once more after it. So both must find a player
     // and readable memory at any time: `close` puts empty memory in the place of Windows'.
 
-    extern "C" fn fetch(_: Stream, p: *const Player, to: *mut i16, frames: i32) -> c_int {
+    extern "C" fn fetch(_: Stream, p: *const c_void, to: *mut c_void, frames: i32) -> c_int {
         if to.is_null() || frames <= 0 {
             return 0;
         }
-        let (p, out) = unsafe { (&*p, std::slice::from_raw_parts_mut(to, frames as usize * 2)) };
+        let (p, out) = unsafe { (&*(p as *const Player), std::slice::from_raw_parts_mut(to as *mut i16, frames as usize * 2)) };
         quietly((), || {
             p.ring.take(out, now());
             let loud = p.loudness.load(Relaxed).min(100) as i32;
@@ -146,9 +194,9 @@ mod android {
         0 // go on
     }
 
-    extern "C" fn failed(_: Stream, p: *const Player, _: i32) {
+    extern "C" fn failed(_: Stream, p: *const c_void, _: i32) {
         // Not to be closed on this thread.
-        let p = unsafe { &*p };
+        let p = unsafe { &*(p as *const Player) };
         p.broken.store(true, Release);
         wake(p.ring.turn());
     }
@@ -167,6 +215,7 @@ mod android {
 
     fn open(p: &Player) -> Result<Open<'_>, i32> {
         let check = |r: i32| if r < 0 { Err(r) } else { Ok(r) };
+        let who = p as *const Player as *const c_void;
         unsafe {
             let mut b = null_mut();
             check(AAudio_createStreamBuilder(&mut b))?;
@@ -174,10 +223,10 @@ mod android {
             AAudioStreamBuilder_setChannelCount(b, 2);
             AAudioStreamBuilder_setFormat(b, I16);
             AAudioStreamBuilder_setPerformanceMode(b, LOW_LATENCY);
-            AAudioStreamBuilder_setUsage(b, MEDIA);
-            AAudioStreamBuilder_setContentType(b, MUSIC);
-            AAudioStreamBuilder_setDataCallback(b, fetch, p);
-            AAudioStreamBuilder_setErrorCallback(b, failed, p);
+            choose(c"AAudioStreamBuilder_setUsage", b, MEDIA);
+            choose(c"AAudioStreamBuilder_setContentType", b, MUSIC);
+            AAudioStreamBuilder_setDataCallback(b, fetch, who);
+            AAudioStreamBuilder_setErrorCallback(b, failed, who);
             let mut s = null_mut();
             let opened = check(AAudioStreamBuilder_openStream(b, &mut s));
             AAudioStreamBuilder_delete(b);
@@ -221,7 +270,7 @@ mod android {
                     }
                     Err(e) => {
                         if p.state.swap(e, Relaxed) != e {
-                            log(&format!("no stream: {}", unsafe { CStr::from_ptr(AAudio_convertResultToText(e)) }.to_string_lossy()));
+                            log(&format!("no stream: {}", text_of(e)));
                         }
                     }
                 },
@@ -246,18 +295,12 @@ mod android {
     /// `Speaker.open(fd): Long`: takes the descriptor; 0 if it is not the memory it should be.
     #[no_mangle]
     unsafe extern "system" fn Java_run_w10m_app_Speaker_open(_: *mut c_void, _: *mut c_void, fd: c_int) -> i64 {
-        // Memory that ends too early, now or later, would end the app with a signal.
-        const GET_SEALS: c_int = 1034;
-        const SHRINK: c_int = 2;
-        let whole = lseek(fd, 0, 2) >= SIZE as i64 && fcntl(fd, GET_SEALS) & (1 << 31 | SHRINK) == SHRINK;
-        let memory = if whole { mmap(null_mut(), SIZE, 3, 1, fd, 0) } else { usize::MAX as *mut c_void };
-        close(fd);
-        if memory as usize == usize::MAX {
+        let Some(memory) = map(fd, SIZE) else {
             log("no memory for sound");
             return 0;
-        }
+        };
         let Some(ring) = Ring::new(memory as *const u8) else {
-            munmap(memory, SIZE);
+            unmap(memory, SIZE);
             log("the memory for sound is of another version");
             return 0;
         };
@@ -265,7 +308,7 @@ mod android {
         match std::thread::Builder::new().name("sound".into()).spawn(move || quietly((), || play(player))) {
             Ok(thread) => Box::into_raw(Box::new(Handle { player, thread })) as i64,
             Err(_) => {
-                munmap(memory, SIZE);
+                unmap(memory, SIZE);
                 0
             }
         }
@@ -285,9 +328,7 @@ mod android {
         }
         let _ = thread.join();
         player.ring.end();
-        // In one step, so that a late call finds the one or the other. In the empty memory nothing plays.
-        const PRIVATE_FIXED_ANONYMOUS: c_int = 0x02 | 0x10 | 0x20;
-        mmap(player.memory, SIZE, 3, PRIVATE_FIXED_ANONYMOUS, -1, 0);
+        empty(player.memory, SIZE); // for a late call; nothing plays there
     }
 
     /// `Speaker.loudness(speaker, percent)`: 100 as Windows has it, less while another app is to be heard, 0 without a stream.

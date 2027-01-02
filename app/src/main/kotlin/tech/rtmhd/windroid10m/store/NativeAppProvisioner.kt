@@ -21,6 +21,7 @@ import java.util.zip.InflaterInputStream
 /**
  * On-device 1-tap downloader & sideload provisioner for featured native W10M apps:
  *  - Gecko 155 (`Computershik73/gecko-w10m` GitHub Release)
+ *  - Venetium Chromium 150 (`Computershik73/venetium-w10m` GitHub Release)
  *  - Live Store (`https://store.live.net.co/app/580`, fresh signed CDN URL)
  *
  * Downloads directly on-device into `C:\Data\Users\Public\Downloads` and dispatches
@@ -28,6 +29,7 @@ import java.util.zip.InflaterInputStream
  */
 object NativeAppProvisioner {
     private const val GECKO_API = "https://api.github.com/repos/Computershik73/gecko-w10m/releases/latest"
+    private const val VENETIUM_API = "https://api.github.com/repos/Computershik73/venetium-w10m/releases/latest"
     private const val LIVESTORE_PAGE = "https://store.live.net.co/app/580"
     private const val NET_NATIVE_FW17_NUPKG =
         "https://api.nuget.org/v3-flatcontainer/microsoft.net.native.sharedlibrary-arm/1.7.3/microsoft.net.native.sharedlibrary-arm.1.7.3.nupkg"
@@ -44,23 +46,35 @@ object NativeAppProvisioner {
     private val pool = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
 
-    fun installGecko155(context: Context, onStatus: (text: String, busy: Boolean) -> Unit) {
+    fun installGecko155(context: Context, onStatus: (text: String, busy: Boolean) -> Unit) =
+        installGithubAppx(context, GECKO_API, "Gecko", "gecko", onStatus)
+
+    fun installVenetium(context: Context, onStatus: (text: String, busy: Boolean) -> Unit) =
+        installGithubAppx(context, VENETIUM_API, "Venetium", "venetium", onStatus)
+
+    private fun installGithubAppx(
+        context: Context,
+        apiUrl: String,
+        label: String,
+        nameHint: String,
+        onStatus: (text: String, busy: Boolean) -> Unit,
+    ) {
         val appCtx = context.applicationContext
         val post: (String, Boolean) -> Unit = { msg, busy -> main.post { onStatus(msg, busy) } }
         pool.execute {
             try {
                 val dlDir = requireDownloadsDir(appCtx)
-                post("Checking latest Gecko release…", true)
-                val releaseJson = JSONObject(fetchText(GECKO_API))
+                post("Checking latest $label release…", true)
+                val releaseJson = JSONObject(fetchText(apiUrl))
                 val tag = releaseJson.optString("tag_name", "latest")
                 val assets = releaseJson.optJSONArray("assets")
-                    ?: throw IOException("No release assets found for Gecko ($tag)")
+                    ?: throw IOException("No release assets found for $label ($tag)")
 
                 var certUrl: String? = null
-                var certName = "Gecko.cer"
+                var certName = "$label.cer"
                 var certSize = 0L
                 var appxUrl: String? = null
-                var appxName = "Gecko_ARM.appx"
+                var appxName = "${label}_ARM.appx"
                 var appxSize = 0L
 
                 for (i in 0 until assets.length()) {
@@ -71,11 +85,11 @@ object NativeAppProvisioner {
                     val size = a.optLong("size", 0L)
                     if (lower.endsWith(".cer")) {
                         certUrl = url; certName = name; certSize = size
-                    } else if (lower.endsWith("_arm.appx") || (lower.endsWith(".appx") && lower.contains("gecko"))) {
+                    } else if (lower.endsWith("_arm.appx") || (lower.endsWith(".appx") && lower.contains(nameHint))) {
                         appxUrl = url; appxName = name; appxSize = size
                     }
                 }
-                if (appxUrl.isNullOrBlank()) throw IOException("No ARM .appx found in Gecko $tag")
+                if (appxUrl.isNullOrBlank()) throw IOException("No ARM .appx found in $label $tag")
 
                 val certFile = if (!certUrl.isNullOrBlank()) {
                     val target = File(dlDir, certName)
@@ -92,14 +106,14 @@ object NativeAppProvisioner {
                     downloadFile(appxUrl, appxFile) { pct -> post("Downloading $appxName… $pct%", true) }
                 }
 
-                post("Queuing Gecko $tag for W10M install…", true)
+                post("Queuing $label $tag for W10M install…", true)
                 val jobId = AppInstaller.prepareAndQueue(
                     context = appCtx,
                     sourceFile = appxFile,
                     mode = AppInstaller.Mode.AUTO,
                     extraCert = certFile,
                 )
-                pollJob(appCtx, jobId, "Gecko $tag", isLiveStore = false, post)
+                pollJob(appCtx, jobId, "$label $tag", isLiveStore = false, post)
             } catch (e: Exception) {
                 post("Failed: ${e.message ?: e.javaClass.simpleName}", false)
             }

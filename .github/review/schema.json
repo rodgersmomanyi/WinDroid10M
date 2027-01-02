@@ -29,7 +29,7 @@
     "code": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["status", "summary", "findings"],
+      "required": ["status", "summary", "findings", "still_open"],
       "properties": {
         "status": { "type": "string", "enum": ["reviewed", "not_reviewed"] },
         "summary": { "type": "string" },
@@ -47,6 +47,20 @@
               "path": { "type": "string" },
               "line": { "type": "integer" },
               "side": { "type": "string", "enum": ["LEFT", "RIGHT"] }
+            }
+          }
+        },
+        "still_open": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["severity", "title", "path", "line"],
+            "properties": {
+              "severity": { "type": "string", "enum": ["Blocker", "Major", "Minor", "Nit"] },
+              "title": { "type": "string" },
+              "path": { "type": "string" },
+              "line": { "type": "integer" }
             }
           }
         }

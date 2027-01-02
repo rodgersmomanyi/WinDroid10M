@@ -46,7 +46,7 @@ struct Interface {
     u32 fixed = 0;              // one of the phone's two adapters: the number in its LUID, whatever the index is now
     u64 luid() const { return static_cast<u64>(type) << 48 | static_cast<u64>(fixed ? fixed : index) << 24; }
 };
-// `every`: with the phone's Wi-Fi adapter also where Windows does not get it.
+// `every`: with the phone's Wi-Fi adapter also where Windows does not get it, or is joining a network.
 std::vector<Interface> interfaces(bool every = false);
 u64 link_speed(const Interface& i);  // bits a second
 

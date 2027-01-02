@@ -79,6 +79,7 @@ APP(Hello)
 
 `apps/setup`（setup.exe）是 Windows 服务 W10MApps：登记 `C:\Programs\W10M` 里的应用，让卸载写进盘里，补上丢失的系统应用（docs/research/11-apps.md 第 3 节）。
 作为手机用户运行时：`setup.exe update` 登记新的和版本变了的；`setup.exe W10M.X` 只登记这一个；`setup.exe windows` 检查 Windows 自己的十个应用。
+`setup.exe install-queue`（以 SYSTEM 运行）执行 WinDroid 放进 `C:\Data\Programs\W10MSideload\Queue` 的任务；`mode=android` 的任务登记让 Windows 列出 Android 应用的那些包（docs/research/12-android-apps.md 第 2 节）。
 它写进内核日志的行以 `[debug] [apps]` 开头。`ChecksApps`（在 `w10m-service.toml`）只能和 1.3.0 及以后的 setup.exe 一起用，否则内核永远不写 `POCKETNT.APPS`。
 
 登记时 Windows 两分钟不回答（只在一个盘上见过，11-apps.md 3.5）：等待期间给正在等的 pocketnt 进程发 `SIGUSR2`，内核会把它各线程的调用栈写进日志。

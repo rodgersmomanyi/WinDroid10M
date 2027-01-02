@@ -323,3 +323,29 @@ lock first.
 CoreMessaging between processes is covered indirectly by `messages` (the window numbers come from the registration service) and
 `boot` (sihost becomes ready); there is no test of its own, because the session protocol requires code generated from Microsoft's
 internal interface descriptions.
+
+## 8. The bar with the three keys
+
+The shell draws the bar (Back, Start, Search) in `dwm.exe` and slides it away for a finger, a film or the lock screen. The kernel gets no word
+of it: there is only a line for Windows' own tracing, `NavigationBar: Visible=%1` [static]. The app needs to know, because its key for the settings
+belongs to the bar, and its own pages have the same bar. So it looks for the bar in the picture (`Keys.kt`).
+
+**The bar** [measured, 1440×2560, 1344×2992, 1440×3120, 1080×2400; in Windows' units, 1/360 of the width at 1440 and 400 %]:
+
+- 48 high, at the lower edge. Three keys, each 112 wide, stand together in the middle, however wide the screen is. A key that is pressed looks no other.
+- Black with signs of `BFBFBF` in the dark mode, `CCCCCC` with black signs in the light one; with "Apply color to navigation bar" a dark shade of the
+  accent colour. So the colours are read from the picture, too.
+- It comes in about 250 ms, fast at first, and goes in about 170 ms, slow at first.
+- A finger hides it that begins on it and moves up: 80 units in 150 ms were enough, 75 were not, and once 90 were not. A finger that begins up to 26 units above the
+  edge brings it back; 30 units of way were enough, 15 were not, and once 90 were not.
+
+**How it is found**: 16 points on the signs have to have one colour, and 15 points beside them that of the bar. This is tried at the bar's place and
+down to 22 units below it, for a bar that slides. It is done when a part of the picture is new that touches the lowest 48 units, and once more 150 ms after
+a change, because Windows may draw while the app looks.
+
+**Hidden by whom**: when the bar goes within 2 s after a finger has pulled it up, the user has hidden it; otherwise Windows has. The app's own pages
+follow only the user.
+
+**The other way round**: when the user hides or shows the bar in the app's settings, the app moves a made-up finger over Windows' bar, looks whether
+that has helped, and tries up to three times. Windows is told for this time that somebody looks at it (`z w h`), as otherwise it says nothing of what it
+draws.

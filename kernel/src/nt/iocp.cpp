@@ -262,7 +262,7 @@ void kick() {
         if (pthread_create(&t, &attr, async_main, nullptr) != 0) fatal("cannot start the async thread");
         pthread_attr_destroy(&attr);
     }
-    async_cv().notify_all();
+    async_cv().notify_one();
 }
 
 std::shared_ptr<IoCompletion> port_of(u64 h, NTSTATUS& s) { return ref_as<IoCompletion>(h, ObjType::IoCompletion, s); }
@@ -369,6 +369,20 @@ void post(IoCompletion& port, const Packet& p) {  // wait_mutex() held
 bool async_shared() {
     for (auto& weak : async().packets)
         if (auto p = weak.lock(); p && p->port && p->target && p->target->shared()) return true;
+    return false;
+}
+
+bool async_port() {
+    for (auto& weak : async().packets)
+        if (auto p = weak.lock(); p && p->port && p->target && p->target->type == ObjType::Port) return true;
+    return false;
+}
+
+bool async_watches_cell(const ke::Cell* cell) {
+    if (!cell) return false;
+    // A target may also change with an object that has the cell in its place (a console's input, a thread of another process).
+    for (auto& weak : async().packets)
+        if (auto p = weak.lock(); p && p->port && p->target && (p->target->cell == cell || (!p->target->cell && p->target->shared()))) return true;
     return false;
 }
 

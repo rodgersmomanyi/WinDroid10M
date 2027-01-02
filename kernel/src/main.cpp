@@ -54,7 +54,8 @@ static void usage() {
                  "                        a.exe,b.exe: these programs, or apps: every program (one more process for each)\n"
                  "  POCKETNT_PROCESSES    how many processes the session may have before suspended apps are ended\n"
                  "                        for a new one (default 28; 0: no limit, see budget.hpp)\n"
-                 "  POCKETNT_SUSPENDED    how many suspended apps stay; of more, the one suspended longest is ended (default: all stay)\n"
+                 "  POCKETNT_SUSPENDED    how many suspended apps stay; of more, the one suspended longest is ended\n"
+                 "                        (default and 0: all stay until the phone is short of memory, then that one goes)\n"
                  "  POCKETNT_CANARY       PID,PID: processes that Android ends before ours; when one is gone, 3 fewer\n"
                  "docs/research/02-kernel.md has the ones for debugging.\n");
     std::exit(2);
@@ -122,12 +123,19 @@ int main(int argc, char** argv) {
         log_set_prefix(prefix);
     }
     if (const char* sz = std::getenv("POCKETNT_SCREEN_SIZE")) {
-        // WIDTHxHEIGHT of the display win32k draws on
+        // WIDTHxHEIGHT of the display win32k draws on; a frame has room for no more than 3840 each way (kScreenMost)
         int w = 0, h = 0;
-        if (std::sscanf(sz, "%dx%d", &w, &h) == 2 && w >= 640 && h >= 400 && w <= 7680 && h <= 4320) {
+        char more;
+        if (std::sscanf(sz, "%dx%d%c", &w, &h, &more) == 2 && w >= 640 && h >= 400 && w <= 3840 && h <= 3840) {
             g_config.screen_w = w;
             g_config.screen_h = h;
         }
+    }
+    if (const char* hz = std::getenv("POCKETNT_REFRESH_RATE")) {
+        // how often the display is refreshed in a second; what is no number from 30 to 240 changes nothing
+        char* end = nullptr;
+        const unsigned long rate = std::strtoul(hz, &end, 10);
+        if (!*end && rate >= 30 && rate <= 240) g_config.refresh_rate = static_cast<u32>(rate);
     }
     if (root.empty()) {
         const char* env = std::getenv("POCKETNT_ROOT");

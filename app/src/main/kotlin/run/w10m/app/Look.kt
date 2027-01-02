@@ -18,6 +18,7 @@ import android.graphics.drawable.StateListDrawable
 import android.graphics.fonts.Font
 import android.graphics.fonts.FontFamily
 import android.graphics.fonts.FontStyle
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.util.TypedValue
@@ -27,8 +28,6 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.view.WindowInsetsController
-import android.view.WindowManager
 import android.view.animation.PathInterpolator
 import android.widget.Button
 import android.widget.CompoundButton
@@ -74,18 +73,24 @@ class Look(private val context: Context, val colors: Colors = Colors.of(context)
     val chrome = if (colors.light) 0xFFF2F2F2.toInt() else 0xFF171717.toInt()
     val band = if (colors.light) 0xFFE6E6E6.toInt() else 0xFF1F1F1F.toInt()
     val foot = if (colors.light) 0xFFCCCCCC.toInt() else Color.BLACK
+    val sheet = if (colors.light) 0xFFF2F2F2.toInt() else 0xFF2B2B2B.toInt()
     val dialog = if (colors.light) 0xFFE6E6E6.toInt() else 0xFF393939.toInt()
 
     /** [fore], with so much of what is behind it to be seen. */
     fun part(of: Float) = fore and 0xFFFFFF or ((of * 255).roundToInt() shl 24)
 
     /**
-     * Windows' unit, of which its screen is 360 wide and 640 high. Windows is shown as large as it fits, and so everything here
-     * is as large as it is there. Android's own unit is another one on most phones.
+     * Windows' screen, and Windows' unit, of which most phones' screens are 360 wide. Windows is shown as large as it fits, and so
+     * everything here is as large as it is there. Android's own unit is another one on most phones.
      */
-    private val unit = context.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds.run {
-        minOf(minOf(width(), height()) / 360f, maxOf(width(), height()) / 640f)
+    val shape = Session.get(context).shape()
+    private val unit = Bars.screen(context).run {
+        val above = if (shape.belowBars) top else 0
+        shape.unit * minOf(minOf(width, height) / shape.width.toFloat(), (maxOf(width, height) - above) / shape.height.toFloat())
     }
+
+    /** How wide Windows' screen is seen. */
+    val wide = epx(shape.width / shape.unit).roundToInt()
 
     fun epx(n: Float) = n * unit
     fun epx(n: Int) = (n * unit).roundToInt()
@@ -101,8 +106,8 @@ class Look(private val context: Context, val colors: Colors = Colors.of(context)
 
     private fun face(f: Face): Typeface = faces[f] ?: load(context, f)?.also { faces[f] = it } ?: Typeface.create(f.android, Typeface.NORMAL).also { borrowed = true }
 
-    /** Whether the pages made with this would look otherwise now: there are other colours, or Windows' fonts have come. */
-    fun old() = Colors.of(context) != colors || borrowed && File(context.filesDir, "$FONTS/${Face.REGULAR.file}").isFile
+    /** Whether the pages made with this would look otherwise now: other colours, another screen, or Windows' fonts have come. */
+    fun old() = Colors.of(context) != colors || Session.get(context).shape() != shape || borrowed && File(context.filesDir, "$FONTS/${Face.REGULAR.file}").isFile
 
     fun text(size: Float = 15f, color: Int = fore, face: Face = Face.REGULAR) = TextView(context).apply {
         setTextSize(TypedValue.COMPLEX_UNIT_PX, epx(size) * resources.configuration.fontScale)
@@ -116,7 +121,7 @@ class Look(private val context: Context, val colors: Colors = Colors.of(context)
     /** What stands over a part of a page. */
     fun heading(what: CharSequence = "") = text(20f).apply {
         text = what
-        isAccessibilityHeading = true
+        asHeading()
     }
 
     fun icon(what: Int, color: Int) = ImageView(context).apply {
@@ -183,8 +188,8 @@ class Look(private val context: Context, val colors: Colors = Colors.of(context)
         gravity = Gravity.CENTER_VERTICAL
     }
 
-    /** Two buttons of one width beside each other, or below each other if their words are too long for that. */
-    fun pair(first: Button, second: Button) = object : LinearLayout(context) {
+    /** Two buttons of one width beside each other, or below each other if their words are too long for that. One [alone] is at the right, where one goes on. */
+    fun pair(first: Button, second: Button, alone: Int = Gravity.END) = object : LinearLayout(context) {
         override fun onMeasure(w: Int, h: Int) {
             val shown = listOf(first, second).filter { it.visibility != GONE }
             val half = (MeasureSpec.getSize(w) - epx(4)) / 2
@@ -193,9 +198,8 @@ class Look(private val context: Context, val colors: Colors = Colors.of(context)
             shown.forEachIndexed { i, b ->
                 b.setPadding(epx(8), b.paddingTop, epx(8), b.paddingBottom)
                 (b.layoutParams as LayoutParams).apply {
-                    // One alone has its half, at the right, where one goes on.
                     width = if (beside) half else LayoutParams.MATCH_PARENT
-                    leftMargin = if (!beside) 0 else if (i > 0) epx(4) else if (shown.size == 1) half + epx(4) else 0
+                    leftMargin = if (!beside) 0 else if (i > 0) epx(4) else if (shown.size == 1 && alone == Gravity.END) half + epx(4) else 0
                     topMargin = if (beside || i == 0) 0 else epx(8)
                 }
             }
@@ -215,7 +219,7 @@ class Look(private val context: Context, val colors: Colors = Colors.of(context)
     fun scroll(what: View) = ScrollView(context).apply {
         isFillViewport = true
         scrollBarSize = epx(2)
-        verticalScrollbarThumbDrawable = GradientDrawable().apply { setColor(part(0.5f)) }
+        if (Build.VERSION.SDK_INT >= 29) verticalScrollbarThumbDrawable = GradientDrawable().apply { setColor(part(0.5f)) }
         addView(what)
     }
 
@@ -247,6 +251,10 @@ class Look(private val context: Context, val colors: Colors = Colors.of(context)
                     from.visibility = View.GONE
                 }
             })
+        come(to, deeper)
+    }
+
+    fun come(to: View, deeper: Boolean) {
         to.visibility = View.VISIBLE
         to.alpha = 0f
         to.scaleX = if (deeper) 0.94f else 1.06f
@@ -264,6 +272,9 @@ class Look(private val context: Context, val colors: Colors = Colors.of(context)
          */
         private fun load(context: Context, face: Face): Typeface? {
             val fonts = File(context.filesDir, FONTS)
+            // Android 8 and 9 read it from its file, and take Chinese from their own fonts: they know no row of several.
+            if (Build.VERSION.SDK_INT < 29) return File(fonts, face.file).takeIf { it.isFile }
+                ?.let { runCatching { Typeface.Builder(it).setWeight(face.weight).setFallback(face.android).build() }.getOrNull() }
             fun family(name: String, number: Int = 0): FontFamily {
                 val bytes = File(fonts, name).inputStream().channel.use { c ->
                     ByteBuffer.allocateDirect(c.size().toInt()).also { while (it.hasRemaining() && c.read(it) >= 0) Unit }
@@ -286,26 +297,25 @@ class Look(private val context: Context, val colors: Colors = Colors.of(context)
         private const val CHINESE = "msyh.ttc"
         private var chinese: FontFamily? = null
 
-        /** The page goes on under Android's bars, on every version alike. */
-        fun bars(activity: Activity) {
-            activity.window.setDecorFitsSystemWindows(false)
-            // Nothing that can be read is under the bar at the bottom: no veil there.
-            activity.window.isNavigationBarContrastEnforced = false
+        /**
+         * Windows' own signs, from its font; null as long as there is none. Its status bar has them.
+         */
+        fun signs(context: Context): Typeface? = signs ?: File(context.filesDir, "$FONTS/segmdl2.ttf").takeIf { it.isFile }?.let { file ->
+            runCatching { Typeface.Builder(file).build() }.getOrNull()?.also { signs = it }
         }
 
-        /** Dark signs in Android's bars over a [light] page, and the other way round. */
-        fun dress(activity: Activity, light: Boolean) = dress(activity.window.insetsController, light)
-
-        fun dress(bars: WindowInsetsController?, light: Boolean) {
-            val both = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            bars?.setSystemBarsAppearance(if (light) both else 0, both)
-        }
+        private var signs: Typeface? = null
     }
+}
+
+/** For those who have the screen read out. Android 8 has no such sign. */
+fun View.asHeading() {
+    if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
 }
 
 /** Windows' switch, with "On" or "Off" beside it. It can be tapped, or its knob pulled over. */
 @SuppressLint("ViewConstructor")
-class Toggle(context: Context, private val look: Look, title: Int, on: Boolean, turned: (Boolean) -> Unit) : CompoundButton(context) {
+class Toggle(context: Context, private val look: Look, title: CharSequence, on: Boolean, turned: (Boolean) -> Unit) : CompoundButton(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private var began = 0f
@@ -328,7 +338,7 @@ class Toggle(context: Context, private val look: Look, title: Int, on: Boolean, 
         gravity = Gravity.CENTER_VERTICAL
         minHeight = look.epx(32)
         setPadding(look.epx(WIDE + 12), 0, look.epx(12), 0)
-        contentDescription = context.getString(title)
+        contentDescription = title
         isChecked = on
         setOnCheckedChangeListener { _, yes -> turned(yes) }
     }

@@ -1,5 +1,7 @@
 // System information, time, locale, the object directory and miscellaneous services.
 #include <fcntl.h>
+#include <sys/file.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -68,7 +70,7 @@ static NTSTATUS process_list(u64 buf, u32 len, u32* ret, bool extended) {
     for (const ke::StandIn& s : ke::stand_ins) {
         Entry e{s.name, s.pid, s.parent, {}};
         e.session = s.session;
-        e.host.created = system_time_100ns() - interrupt_time_100ns();
+        e.host.created = boot_time_100ns();
         e.host.threads.push_back({s.pid + 4, 0, 0, e.host.created, false});
         all.push_back(std::move(e));
     }
@@ -178,7 +180,7 @@ static NTSTATUS system_info(u32 cls, u64 buf, u32 len, u32* ret) {
                 u64 BootTimeBias, SleepTimeBias;
             } t{};
             t.CurrentTime = system_time_100ns();
-            t.BootTime = t.CurrentTime - interrupt_time_100ns();
+            t.BootTime = boot_time_100ns();
             timezone_follow();
             t.TimeZoneBias = static_cast<u64>(timezone_bias(t.TimeZoneId));
             return put_fixed(buf, len, ret, t);
@@ -249,16 +251,21 @@ static NTSTATUS system_info(u32 cls, u64 buf, u32 len, u32* ret) {
         }
         case 0x37:    // SystemNumaProcessorMap
         case 0x3C: {  // SystemNumaAvailableMemory
-            constexpr u32 n = 0x408;
-            if (ret) *ret = n;
-            if (len < n) return st::INFO_LENGTH_MISMATCH;
-            std::memset(gp<void>(buf), 0, n);
-            *gp<u32>(buf) = 0;  // HighestNodeNumber: one node
+            // {u32 HighestNodeNumber; u32; an entry for each node}: as many entries as there is room for, and there is one node.
+            // GetNumaHighestNodeNumber, with which the C++ runtime of 2012 starts, has room for none. The length is 4 then, also
+            // for a buffer of 8 bytes, and also when even the number has no room. [read in ntoskrnl.exe 10.0.15254]
+            if (ret) *ret = 4;
+            if (len < 4) return st::INFO_LENGTH_MISMATCH;
+            *gp<u32>(buf) = 0;
+            const u32 full = cls == 0x37 ? 0x18 : 0x10;
+            if (len < full) return st::SUCCESS;
             if (cls == 0x37) {
-                *gp<u64>(buf + 8) = (1ull << g_config.cpus) - 1;  // GROUP_AFFINITY {Mask, Group 0}
+                const u64 affinity[2] = {g_config.cpus >= 64 ? ~0ull : (1ull << g_config.cpus) - 1, 0};  // GROUP_AFFINITY {Mask, Group 0}
+                std::memcpy(gp<void>(buf + 8), affinity, sizeof affinity);
             } else {
                 *gp<u64>(buf + 8) = available_memory();
             }
+            if (ret) *ret = full;
             return st::SUCCESS;
         }
         case 0x3A:   // SystemRecommendedSharedDataAlignment
@@ -327,6 +334,86 @@ static NTSTATUS system_info(u32 cls, u64 buf, u32 len, u32* ret) {
         case 0x91: return put_fixed<u16>(buf, len, ret, 0);  // SystemSecureBootInformation {enabled, capable}
         case 0x32:   // SystemRangeStartInformation
             return put_fixed<u64>(buf, len, ret, 0xFFFF080000000000ull);
+        case 0x4C: {  // SystemFirmwareTableInformation: SMBIOS ('RSMB') for GetPhysicallyInstalledSystemMemory (Settings -> About)
+            // Verified against W10M 10.0.15254 KernelBase.dll+0x172c10..0x173150:
+            //   struct { u32 provider ('RSMB'=0x52534D42); u32 action (0=Enum, 1=Get); u32 table_id; u32 buf_len; u8 data[]; }
+            constexpr u32 kHeader = 0x10;
+            constexpr u32 kRsmb = 0x52534D42u;
+            if (len < kHeader) return st::INFO_LENGTH_MISMATCH;
+            if (!AddressSpace::get().writable(buf, len)) return st::ACCESS_VIOLATION;
+            const u32 provider = gp<u32>(buf)[0];
+            const u32 action = gp<u32>(buf)[1];
+            const u32 table_id = gp<u32>(buf)[2];
+            if (provider != kRsmb) return st::NOT_FOUND;
+            if (action == 0) {  // SystemFirmwareTable_Enumerate
+                constexpr u32 need = 4;
+                gp<u32>(buf)[3] = need;
+                if (ret) *ret = kHeader + need;
+                if (len < kHeader + need) return st::BUFFER_TOO_SMALL;
+                *gp<u32>(buf + kHeader) = 0;  // single RSMB table id = 0
+                return st::SUCCESS;
+            }
+            if (action == 1 && table_id == 0) {  // SystemFirmwareTable_Get
+                // Round physical memory up to the installed DRAM module size (whole GiB when >= 1 GiB, else 128 MiB)
+                // so KernelBase's `sum_kb >= ullTotalPhys >> 10` check always succeeds and Settings -> About prints clean GB/MB.
+                const u64 raw_mb = (memory_counts().total + (1ull << 20) - 1) >> 20;
+                const u64 total_mb = raw_mb >= 1024 ? ((raw_mb + 1023) / 1024) * 1024 : ((raw_mb + 127) / 128) * 128;
+                const u64 total_bytes = total_mb << 20;
+                // RawSMBIOSData: 8-byte header + Type 16 (23+2) + Type 17 (34+2) + Type 127 (4+2) = 75 bytes.
+                constexpr u32 kTableLen = 25 + 36 + 6;
+                constexpr u32 need = 8 + kTableLen;
+                gp<u32>(buf)[3] = need;
+                if (ret) *ret = kHeader + need;
+                if (len < kHeader + need) return st::BUFFER_TOO_SMALL;
+                u8 smbios[need]{};
+                smbios[1] = 3;  // SMBIOSMajorVersion = 3.0
+                std::memcpy(smbios + 4, &kTableLen, 4);
+                // Type 16 (Physical Memory Array), length 0x17, handle 0x0010, Use = 3 (System Memory).
+                u8* t16 = smbios + 8;
+                t16[0] = 0x10;
+                t16[1] = 0x17;
+                t16[2] = 0x10;
+                t16[3] = 0x00;
+                t16[4] = 0x03;  // Location: System board
+                t16[5] = 0x03;  // Use: System memory
+                t16[6] = 0x03;  // Error correction: None
+                const u32 max_cap_kb = 0x80000000u;  // use Extended Maximum Capacity
+                std::memcpy(t16 + 7, &max_cap_kb, 4);
+                const u16 err_handle = 0xFFFEu;
+                std::memcpy(t16 + 11, &err_handle, 2);
+                const u16 num_devs = 1;
+                std::memcpy(t16 + 13, &num_devs, 2);
+                std::memcpy(t16 + 15, &total_bytes, 8);
+                // Type 17 (Memory Device), length 0x22, handle 0x0011, array handle 0x0010.
+                u8* t17 = t16 + 25;
+                t17[0] = 0x11;
+                t17[1] = 0x22;
+                t17[2] = 0x11;
+                t17[3] = 0x00;
+                t17[4] = 0x10;
+                t17[5] = 0x00;
+                std::memcpy(t17 + 6, &err_handle, 2);
+                const u16 width = 64;
+                std::memcpy(t17 + 8, &width, 2);
+                std::memcpy(t17 + 10, &width, 2);
+                const u16 size16 = total_mb < 0x7FFFu ? static_cast<u16>(total_mb) : 0x7FFFu;
+                std::memcpy(t17 + 12, &size16, 2);
+                t17[14] = 0x02;  // Form Factor: Unknown
+                t17[18] = 0x02;  // Memory Type: Unknown
+                if (total_mb >= 0x7FFFu) {
+                    const u32 ext_mb = static_cast<u32>(total_mb);
+                    std::memcpy(t17 + 0x1C, &ext_mb, 4);
+                }
+                // Type 127 (End-of-Table).
+                u8* t127 = t17 + 36;
+                t127[0] = 0x7F;
+                t127[1] = 0x04;
+                t127[2] = 0x7F;
+                std::memcpy(gp<void>(buf + kHeader), smbios, need);
+                return st::SUCCESS;
+            }
+            return st::NOT_FOUND;
+        }
         case 0x6A:
         case 0x7E:
         case 0x8C:
@@ -955,11 +1042,50 @@ NTSYS(NtUnloadDriver) { return st::OBJECT_NAME_NOT_FOUND; }
 
 // ---- firmware ------------------------------------------------------------------------------
 //
-// It has no variables and no boot entries, and cannot be given any. bcd.dll compares the entries with the boot
-// configuration whenever a program opens that, and goes on when there are none.
+// It has no boot entries, and cannot be given any. bcd.dll compares the entries with the boot configuration whenever a
+// program opens that, and goes on when there are none.
+//
+// Of variables it has one, and that for one reader: bnservice.dll, the service that tells Windows Phone 8 apps an id of the
+// phone (HostInformation.PublisherHostId, DeviceExtendedProperties), which it makes of this one and the app's publisher.
+// Without it those calls fail, and a game that does not expect that ends at its start (docs/research/11-apps.md). The id is no id
+// of the phone: 32 random bytes of this installation, kept beside the drive. Others that ask, content protection in mf.dll among
+// them, are told that there is no such variable, as before.
+
+static bool device_id(u8 (&id)[32]) {
+    const int fd = ::open((fs_root() + ".id").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) return false;
+    bool ok = flock(fd, LOCK_EX) == 0;
+    if (ok && pread(fd, id, sizeof id, 0) != sizeof id)
+        ok = getrandom(id, sizeof id, 0) == sizeof id && pwrite(fd, id, sizeof id, 0) == sizeof id && fsync(fd) == 0;
+    ::close(fd);
+    return ok;
+}
+
+// The host of bnservice.dll, by its command line: the registry has the services of that group start with this one.
+static bool tells_apps_the_phone() { return process().command_line == u"C:\\Windows\\System32\\svchost.exe -k WPTCBNoNetwork"; }
 
 NTSYS(NtQuerySystemEnvironmentValue) { return 0xC0000100; }  // STATUS_VARIABLE_NOT_FOUND
-NTSYS(NtQuerySystemEnvironmentValueEx) { return 0xC0000100; }
+NTSYS(NtQuerySystemEnvironmentValueEx) {
+    const u64 name = c.arg(0), vendor = c.arg(1), value = c.arg(2), length = c.arg(3), attributes = c.arg(4);
+    auto& as = AddressSpace::get();
+    if (!as.readable(vendor, 16) || !as.writable(length, 4) || (attributes && !as.writable(attributes, 4))) return st::ACCESS_VIOLATION;
+    // {77fa9abd-0359-4d32-bd60-28f4e78f784b}, Microsoft's own variables
+    constexpr u8 kMicrosoft[16] = {0xbd, 0x9a, 0xfa, 0x77, 0x59, 0x03, 0x32, 0x4d, 0xbd, 0x60, 0x28, 0xf4, 0xe7, 0x8f, 0x78, 0x4b};
+    if (std::memcmp(gp<void>(vendor), kMicrosoft, 16) != 0 || read_ustr(name) != u"DeviceID" || !tells_apps_the_phone())
+        return 0xC0000100;
+    u8 id[32];
+    const u32 room = *gp<u32>(length);
+    *gp<u32>(length) = sizeof id;
+    if (!value || room < sizeof id) return st::BUFFER_TOO_SMALL;
+    if (!as.writable(value, sizeof id)) return st::ACCESS_VIOLATION;
+    if (!device_id(id)) {
+        PN_INFO("[firmware] no id for the phone: %s", strerror(errno));
+        return 0xC0000100;
+    }
+    std::memcpy(gp<void>(value), id, sizeof id);
+    if (attributes) *gp<u32>(attributes) = 7;  // kept, and there both at the start and later
+    return st::SUCCESS;
+}
 NTSYS(NtSetSystemEnvironmentValue) { return st::NOT_SUPPORTED; }
 NTSYS(NtSetSystemEnvironmentValueEx) { return st::NOT_SUPPORTED; }
 static NTSTATUS empty_list(u64 length) {

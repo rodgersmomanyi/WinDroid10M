@@ -2,20 +2,20 @@
 
 **English** · [简体中文](10-wifi.zh-CN.md)
 
-State (2026-12-27):
+State (2026-12-29):
 
 | Step | Content | State |
 |---|---|---|
 | 1 | An "Ethernet" adapter that is always there, Wcmsvc started automatically: apps know that there is a connection | Merged |
 | 2 | Android's judgement decides whether "the Internet can be reached" (section 7) | Merged: kernel, app, the two settings of the image |
-| 3 | A Wi-Fi adapter: Windows' own Wi-Fi page, tile and status bar icon show Android's current Wi-Fi | Kernel and app are merged; in the image WlanSvc is still disabled and will be turned on together with step 4, so the present version has no Wi-Fi adapter |
-| 4 | Choosing another network, on/off, disconnecting, forgetting in Windows' page: opens Android's Wi-Fi panel (section 9) | Built and tried, not merged into the kernel and the app yet; the image's part is `profiles/wifi.toml`, which nothing refers to yet |
-| 5 | Service processes are restarted quickly after ending unexpectedly (section 10) | Built and tried, not merged into the image yet |
+| 3 | A Wi-Fi adapter: Windows' own Wi-Fi page, tile and status bar icon show Android's current Wi-Fi | Merged together with step 4. The image still has WlanSvc disabled; the app brings `pntwifi.dll` and the kernel switches the services on (section 2) |
+| 4 | Choosing another network, on/off, disconnecting, forgetting in Windows' page: opens Android's Wi-Fi panel (section 9) | Merged: kernel, app, `pntwifi.dll`. The image's part, `profiles/wifi.toml`, is not needed for it, and nothing refers to it yet |
+| 5 | Service processes are restarted quickly after ending unexpectedly (section 10) | Merged for WlanSvc and `pntwifi` only (kernel). The other services: built and tried, not merged into the image yet |
 
 Marks: [measured] was run in the VM; [static] comes from disassembly or symbols; [inferred] has no direct evidence.
 **Scope**: an Android 16 virtual machine without real Wi-Fi; the network is given by the lines written during a test (section 3).
-**The app's two classes (`Internet.kt`, `Wifi.kt`) were put into a test package and run in an Android 12 VM; they have not been
-tried in the app, nor on a real phone.**
+**The app's two classes (`Internet.kt`, `Wifi.kt`) were put into a test package and run in an Android 12 VM. With real Wi-Fi
+nothing of this has been tried, nor on a real phone.**
 
 ## 1. The cause
 
@@ -46,12 +46,18 @@ Settings page, tile, status bar
 | `src/nt/ndis.cpp` | Lists the adapters, medium type, connection state. Takes the place of ndis.sys |
 | `src/nt/wifi.cpp` | The interface of nwifi.sys to WlanSvc: capabilities, scan results, joining, disconnecting, on/off, signal. Takes the place of the driver |
 | `src/nt/nsi.cpp`, `pnp.cpp`, `wmi.cpp` | Two adapters: Ethernet and Wi-Fi. Only one is connected at a time: Wi-Fi when Android is on Wi-Fi and WlanSvc has joined, Ethernet at all other times |
-| `driver/wifi/` (`pntwifi.dll`, 7 KB) | A service, see section 4 |
+| `driver/wifi/` (`pntwifi.dll`, 9 KB) | A service, see section 4 |
 | `Wifi.kt` | Reads Android's Wi-Fi and writes it as one line for the kernel |
 
 None of Microsoft's files was changed.
 
-**A drive without these services** (made from an earlier image, for example) has no Wi-Fi adapter, and everything goes through the
+**The services on a drive that is there already**: the image has `WlanSvc` disabled and does not know `pntwifi`. The app copies
+`pntwifi.dll` onto the drive before Windows starts (`app/overlay`), and where that file is, the kernel adds the services
+(`wifi_services` in `src/registry.cpp`), with the values that `profiles/wifi.toml` gives an image. They are defaults: what somebody
+changes in Windows comes after them, nothing is written to the drive, and without the file all is as before. An image that knows
+`pntwifi` itself is left alone. The start then has 28 processes at the most, as many as without Wi-Fi. [measured]
+
+**A drive without these services** has no Wi-Fi adapter, and everything goes through the
 "Ethernet" one as before. The first program of the session looks whether `WlanSvc` and `pntwifi` are there and not disabled, and
 decides for the whole session (`wifi_init`). Otherwise, with a new kernel on an old drive, the Wi-Fi adapter would be connected
 but without a WlanSvc to speak for it, and Wcmsvc would tell apps "no connection": the test `nlm` failed this way all five times,
@@ -65,9 +71,13 @@ disconnect the adapter.
 | Line | Direction | Meaning |
 |---|---|---|
 | `W <on 0/1> {<in use 0/1> <security 0 none/1 password/2 account> <dBm> <MHz> <name, hexadecimal>}…` | App → kernel | The networks nearby, the one in use first |
-| `W look` | Kernel → app | Someone is looking at the Wi-Fi list, it may scan now |
-| `W panel` | Kernel → app | The user has chosen another network in Windows, moved the switch, disconnected or forgotten a network: open Android's Wi-Fi panel (section 9) |
+| `s W look` | Kernel → app | Someone is looking at the Wi-Fi list, it may scan now |
+| `s W panel` | Kernel → app | The user has chosen another network in Windows, moved the switch, disconnected or forgotten a network: open Android's Wi-Fi panel (section 9) |
 | `W back` | App → kernel | The user has come back from the panel; or the panel was not opened (the app is not in front, Windows is shutting down) |
+
+The `s` stands before everything that a program's process, and not the session's host, says to the app. Until 2026-12-29 the app
+waited for a line without it, so it never heard `W look`, and never asked for the names of networks. [static; found by Nguyễn Văn
+Khánh]
 
 Privacy:
 
@@ -101,7 +111,7 @@ type it again. So someone has to tap "Connect" in the user's place.
   was put into a process of its own, the other privileges were turned off, and then Android's network was changed] Normally it is
   in netsvcs, where the process has the privileges of all its services, so at present this setting does not restrict anything.
 
-- It runs in WlanSvc's process, under the LocalSystem account, **without adding a process**. [measured]
+- It runs in WlanSvc's process, netsvcs, under the LocalSystem account, **without adding a process**. [measured]
 - It waits on `\\.\NativeWiFiP\ANDROID` (the read returns only when Android has changed networks), and then asks WlanSvc to save a
   profile and connect.
 - **Every network nearby has a profile**, with placeholder text as its password, and does not connect automatically. So Windows
@@ -223,7 +233,8 @@ again after every reboot.
 
 The app cannot change networks by itself; only the user can, in Android's panel. So "Connect" in Windows opens Android's Wi-Fi
 panel (`Settings.Panel.ACTION_WIFI`), the user chooses the network and types the password there, and Windows follows. **The
-password does not pass through Windows, nor through the app.**
+password does not pass through Windows, nor through the app.** Where Android has no such panel, its page for Wi-Fi opens. Android's
+panel "Internet" would not do: it belongs to the status bar, so the app would not hear when it is closed.
 
 | The user, in Windows | What happens |
 |---|---|
@@ -237,6 +248,8 @@ password does not pass through Windows, nor through the app.**
   network" below). Only when WlanSvc really joins is the adapter disconnected for about 0.4 seconds.
 - The panel is opened only when Settings is in front. What Windows does by itself (restoring the switch at startup, for example)
   does not count.
+- With Wi-Fi off in Android, the switch in Windows does not stay on: WlanSvc's own "on" at startup is taken back at once, and the
+  user's when they come back from the panel without having turned it on.
 - It is opened at most three times a minute; the count starts again when Android changes networks or turns Wi-Fi on or off. The
   fourth time is treated as "the panel was not opened", and this attempt ends as a failure.
 - Gaps that are still open: after the user has left Settings, the program can still have the panel opened until the moment the
@@ -277,7 +290,12 @@ after it has joined is it behind the Wi-Fi adapter.** So whatever WlanSvc does, 
 - So during an attempt the status bar has no Wi-Fi icon, and the connection that apps see is called "Ethernet" and reaches the
   Internet. [measured]
 - The short disconnection on joining lasts at most 3 seconds; when the time is up the session's host connects the adapter, even if
-  the process of WlanSvc is already gone.
+  the process of WlanSvc is already gone. Test: `join`, where a process is killed in the middle of joining, and Android's network is
+  back within half a second. A version that kept "joining" as a state, for WlanSvc's process to end, left all programs without a
+  network from then on. [measured]
+- **A switch in Windows cuts nobody off.** For a while every connection asked whether Windows' Wi-Fi is on and Android has a network.
+  But WlanSvc starts with the switch as it was in the last session, and Android says "none" while it changes networks, and with some
+  VPNs; and connections that existed went on all the same. So sockets do not look at any of this; the switch opens Android's panel.
 
 At one time it was built as "when WlanSvc leaves the network, the adapter is disconnected", like a real adapter; but then all of
 Windows had no network whenever WlanSvc hung or ended, even though the phone was online.
@@ -329,12 +347,41 @@ round per process]
 
 Where it is less than 30 seconds, another program or service needed it earlier, and Windows started it on demand.
 
+**What is merged** is one line of this table: the kernel gives `pntwifi`, which is ours, 1, 5, and 30 seconds, and leaves WlanSvc's
+own settings alone. That is enough, because `pntwifi` depends on WlanSvc, and starting it starts WlanSvc too. In the app, with the
+process ended once each time: without these settings the Wi-Fi icon was still gone after 4 minutes 25 seconds; with them the
+process was there again within 2 seconds and the icon within 10. Without WlanSvc Edge loaded a new page all the same, since
+Wi-Fi is not in the way of the connection (section 9). [measured, Android 16 VM, one time each]
+
 ## 11. Not done yet
 
 | Item | Notes |
 |---|---|
-| A real phone, real Wi-Fi | Not tried. The VM's kernel has no simulated wireless adapter, and Android cannot turn on its Wi-Fi there. On Android 12, `Wifi.kt` was given networks made with `WifiInfo.Builder`: name, type of encryption, disconnecting, no name, and not asking repeatedly are all right [measured]; scan results have not been tried |
+| A real phone, real Wi-Fi | Not tried. Open with it: whether each manufacturer's Android has the panel, how long it is between two networks there (we wait 12 seconds), scan results. The VM's kernel has no simulated wireless adapter, and Android cannot turn on its Wi-Fi there. On Android 12, `Wifi.kt` was given networks made with `WifiInfo.Builder`: name, type of encryption, disconnecting, no name, and not asking repeatedly are all right [measured]; scan results have not been tried |
 | The page stops after a failure | An idea: let WlanSvc replace this attempt instead of letting it fail. Not tried |
 | Mobile data | Shown in Windows as "Ethernet"; no mobile adapter was made |
 | NSI 0x120013, 0x12000B | Refused; no harm was seen |
 | Get Help | No longer says "Connect to the internet", and the server answers; after that its own `SupportApp.WinRT.dll` accesses a null pointer and it ends. [measured] It looks as if the result of the Microsoft account sign-in is empty. [inferred] It has nothing to do with the network and was not dealt with |
+
+## 12. IPv6 addresses without a way out
+
+Some networks give a phone IPv6 addresses and then let nothing out over IPv6. Browsers for Android try both ways at once. Windows'
+HTTP stacks try one address after the other, IPv6 first, as RFC 6724 has it.
+
+What a request takes to a name with a silent IPv6 address and an IPv4 address that answers, one after the other: [measured, VM with
+Linux 6.12, a route into a device that swallows everything]
+
+| | WinHTTP | WinINet |
+|---|---|---|
+| Before | fails after 60 s (12002), every time | fails after 60 s, then 0 s |
+| Now | 19.5 s, then 0 s | 19.5 s, then 0 s |
+
+- **The limit.** Linux repeats the first packet of a connection for 127 seconds, Windows gives up after 21. WinHTTP allows 60 for all
+  addresses together, so it never came to the second one. Now it is repeated three times (`TCP_SYNCNT`), for IPv4 too: 15 seconds,
+  and 19 from Linux 6.5 on, where the first repetitions come every second. So a connection that takes longer than that to be made
+  fails, as it does in Windows.
+- **The memory.** When such a connection gets no answer, the session remembers it for the present network, and addresses of
+  2000::/3 count as unreachable from then on, which is rule 1 of RFC 6724, so IPv4 comes first (`src/nt/addrsort.cpp`). It is
+  forgotten when Android's network changes, or when one of these addresses answers. Test: `stranger`.
+- **Why not simply IPv4 first**, which would also spare the 19 seconds: it would hold in all networks for the sake of the broken ones.
+  Many mobile networks have IPv6 only; IPv4 goes through a translation at the operator's there (464XLAT). And Windows does not do it.

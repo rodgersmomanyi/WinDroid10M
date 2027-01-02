@@ -35,7 +35,7 @@ struct Resources {
     }
     bool load(const char16_t* path) {
         ResolvedPath rp;
-        if (!nt_success(resolve_nt_path(dos_to_nt(path), rp)) || !rp.exists) return false;
+        if (!nt_success(resolve_nt_path(dos_to_nt(path), rp, true)) || !rp.exists) return false;
         FILE* f = std::fopen(rp.host.c_str(), "rb");
         if (!f) return false;
         std::fseek(f, 0, SEEK_END);

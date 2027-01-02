@@ -37,6 +37,10 @@ body:
       label: Android version
       description: In Android's settings, About phone.
       options:
+        - Android 8.1
+        - Android 9
+        - Android 10
+        - Android 11
         - Android 12
         - Android 13
         - Android 14

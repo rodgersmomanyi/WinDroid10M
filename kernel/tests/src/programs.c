@@ -79,7 +79,8 @@ static void app(HANDLE file, HANDLE section) {
     say("an app opens a file there\n");
     result("read", opens(ONE, READ, THERE, 0)), result("write", opens(ONE, WRITE, THERE, 0)), result("append", opens(ONE, APPEND, THERE, 0));
     result("delete", opens(ONE, DELETE, THERE, 0)), result("change rights", opens(ONE, WRITE_DAC, THERE, 0)), result("take it", opens(ONE, WRITE_OWNER, THERE, 0));
-    result("attributes", SetFileAttributesW(ONE, 1)), result("overwrite", opens(ONE, WRITE, ALWAYS, 0)), result("empty", opens(ONE, WRITE, EMPTIED, 0));
+    result("attributes", SetFileAttributesW(ONE, 1)), result("overwrite", opens(ONE, WRITE, ALWAYS, 0)), result("overwrite, only to read", opens(ONE, READ, ALWAYS, 0)),
+        result("empty", opens(ONE, WRITE, EMPTIED, 0));
     h = opened(ONE, MAXIMUM, THERE, 0), result("whatever is allowed", h != (HANDLE)-1), result("  then write", writes(h));
     result("  its attributes", SetFileInformationByHandle(h, 0, basic, sizeof basic)), result("  delete", SetFileInformationByHandle(h, 4, "\1", 1));
     result("  its rights", !NtSetSecurityObject(h, 4, &g_open));

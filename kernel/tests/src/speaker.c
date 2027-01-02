@@ -1,4 +1,4 @@
-// The sound device as programs see it (MMDeviceEnumerator): a default output, and nothing to record with.
+// The sound device as programs see it (MMDeviceEnumerator): a default output, and a default microphone.
 // link: kernelbase.dll combase.dll
 #include "test.h"
 

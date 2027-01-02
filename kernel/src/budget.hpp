@@ -15,7 +15,8 @@
 // own background tasks (storage, updates, reports of errors) are refused at once, before all others. They come again.
 //
 // The user can switch Android's limit off. Then it is about memory: Windows keeps every app that was opened, suspended, and
-// Android ends all of Windows when memory runs out. So there may be a cap on how many stay.
+// Android ends all of Windows when memory runs out. So when the phone has little left, suspended apps end one after the other,
+// until there is enough again. In place of that there may be a cap on how many stay.
 #pragma once
 #include <sys/types.h>
 

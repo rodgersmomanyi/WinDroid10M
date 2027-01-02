@@ -18,6 +18,8 @@
 #include <cstring>
 
 #include "../../driver/common/camera.hpp"
+#include "../../driver/common/microphone.hpp"
+#include "../../driver/common/video.hpp"
 #include "../../driver/common/sound.hpp"
 #include "../budget.hpp"
 #include "../log.hpp"
@@ -237,14 +239,20 @@ struct HeapGuard {
 };
 
 void ShmEvent::notify_all() {
-    seq.fetch_add(1, std::memory_order_release);
-    futex(&seq, FUTEX_WAKE, 0x7FFFFFFF);
+    // Dekker store-load ordering with ShmEvent::wait() so we skip FUTEX_WAKE when nobody is parked
+    // without ever losing a wakeup.
+    seq.fetch_add(1, std::memory_order_seq_cst);
+    if (waiters.load(std::memory_order_seq_cst) != 0) futex(&seq, FUTEX_WAKE, 0x7FFFFFFF);
 }
 
 void ShmEvent::wait(u32 seen, u64 ms) {
     timespec ts{static_cast<time_t>(ms / 1000), static_cast<long>(ms % 1000) * 1000000};
-    Waiting w;
-    futex(&seq, FUTEX_WAIT, seen, &ts);
+    waiters.fetch_add(1, std::memory_order_seq_cst);
+    {
+        Waiting w;  // a thread of a process that ends stays in here: the event may be gone by then, with its queue
+        if (seq.load(std::memory_order_seq_cst) == seen) futex(&seq, FUTEX_WAIT, seen, &ts);
+    }
+    waiters.fetch_sub(1, std::memory_order_relaxed);
 }
 
 // ---- memory -------------------------------------------------------------------------------
@@ -393,6 +401,18 @@ void session_init(int w, int h, const std::string& socket, const std::vector<std
     const u32 camera_head[] = {camera::kMagic, camera::kVersion, camera::kPlaces, camera::kPlace};
     pwrite(kCameraFd, camera_head, sizeof camera_head, 0);
     fcntl(kCameraFd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL);  // the app relies on its size
+    fd = static_cast<int>(syscall(SYS_memfd_create, "pocketnt-microphone", MFD_ALLOW_SEALING));
+    if (fd < 0 || ftruncate(fd, static_cast<off_t>(microphone::kSize)) != 0) fatal("memfd: %s", strerror(errno));
+    keep_as(fd, kMicrophoneFd);
+    const u32 microphone_head[] = {microphone::kMagic, microphone::kVersion, microphone::kRate, microphone::kFrames};
+    pwrite(kMicrophoneFd, microphone_head, sizeof microphone_head, 0);
+    fcntl(kMicrophoneFd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL);  // the app relies on its size
+    fd = static_cast<int>(syscall(SYS_memfd_create, "pocketnt-video", MFD_ALLOW_SEALING));
+    if (fd < 0 || ftruncate(fd, static_cast<off_t>(video::kSize)) != 0) fatal("memfd: %s", strerror(errno));
+    keep_as(fd, kVideoFd);
+    const u32 video_head[] = {video::kMagic, video::kVersion, video::kSeats, video::kSeat};
+    pwrite(kVideoFd, video_head, sizeof video_head, 0);
+    fcntl(kVideoFd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL);  // the app relies on its size
     map_session();
     Root* r = new (root()) Root();
     r->bump = align_up(kSessionBase + sizeof(Root), kPage);

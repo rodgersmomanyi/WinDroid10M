@@ -61,12 +61,18 @@ of it, or a critical one dies, Windows starts anew, as a phone would.
 
 | Device | In Windows | On Android |
 | --- | --- | --- |
-| Screen | the primary surface of `dwm` | shared memory, presented by `crates/w10m-screen` via EGL/GLES 3.0 (128-row banded texture uploads and shader BGRA→RGBX swizzle, with CPU NEON fallback), only what has changed |
+| Screen | the primary surface of `dwm` | shared memory, presented by `crates/w10m-screen` via EGL/GLES 3.0 (`AHardwareBuffer`s as textures on a phone's GPU, 128-row banded texture uploads and shader BGRA→RGBX swizzle on virtual ones, with CPU NEON fallback), only what has changed |
 | Touch, keys | HID digitizer, virtual keys | the app's view |
 | Speaker (10) | an endpoint plug-in in `audiodg`, `driver/speaker` | a ring in shared memory, AAudio, `crates/w10m-sound` |
+| Microphone (02, section 26) | an endpoint plug-in in `audiodg`, `driver/microphone` | AAudio input, open only while a program records, `crates/w10m-sound` |
+| Vibration (02, section 27) | the device that a phone's motor has | a line `V <strength>`, `VibratorManager` |
 | Camera (09) | a media source for Media Foundation, `driver/camera` | Camera2, frames in shared memory, `crates/w10m-camera` |
+| Videos (09, sections 15 and 16) | a decoder and an encoder for Media Foundation, `driver/video` | MediaCodec, pictures in shared memory, `crates/w10m-camera` |
 | Network | sockets of Windows on sockets of Linux | the connection that Android has |
 | Battery, time zone | device and registry | lines from the app |
+
+**Android's apps (12).** The app writes a few packages with one entry for each Android app, and `setup.exe` registers them. Windows lists them like its own.
+When it wants to start one, the kernel makes no process, but sends the app a line `A <id>`, and Android opens the app over Windows.
 
 ## The app (`app/`)
 
@@ -86,5 +92,5 @@ another while keeping what the user changed. (01, 05)
 ## The apps (`apps/`)
 
 Six small programs in C++ and XAML, and `setup.exe`, a service that registers them, restores system apps whose registration was cut off, and
-starts Windows' camera service once so that apps can see the cameras. They are built with clang and lld, without a Windows SDK: headers come
+starts Windows' camera service once so that apps can see the cameras. It also registers what the user installs, and the entries for Android's apps. They are built with clang and lld, without a Windows SDK: headers come
 from `Windows.winmd`, import libraries from the DLLs. (11)

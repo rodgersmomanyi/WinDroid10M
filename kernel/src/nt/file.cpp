@@ -32,8 +32,10 @@
 #include "condrv.hpp"
 #include "android.hpp"
 #include "disk.hpp"
+#include "haptics.hpp"
 #include "ndis.hpp"
 #include "mount.hpp"
+#include "motion.hpp"
 #include "ril.hpp"
 #include "wifi.hpp"
 #include "nsi.hpp"
@@ -42,8 +44,10 @@
 #include "protection.hpp"
 #include "security.hpp"
 #include "token.hpp"
+#include "microphone.hpp"
 #include "sound.hpp"
 #include "camera.hpp"
+#include "video.hpp"
 #include "widen.hpp"
 #include "wmi.hpp"
 
@@ -216,7 +220,10 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
         return st::SUCCESS;
     }
     ResolvedPath rp;
-    s = resolve_nt_path(path, rp);
+    // Only fall back to 1440x2560 assets for read-only opens of existing files, never for writes, deletes, or creates.
+    const bool read_only_open = disposition == FILE_OPEN && !wants_write(access) && !(access & 0x10000 /*DELETE*/) &&
+                                !(options & FILE_DELETE_ON_CLOSE);
+    s = resolve_nt_path(path, rp, read_only_open);
     if (!nt_success(s)) {
         PN_TRACE("    open %s: 0x%x", narrow(path).c_str(), s);
         return s;
@@ -257,8 +264,16 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
         }
         else if (d == u"MOUNTPOINTMANAGER") f = make_fd_file(-1, false, Device::Mount);
         else if (d == u"PNTSPEAKER") f = make_fd_file(-1, false, Device::Sound);  // nt/sound.cpp
+        else if (d == u"PNTMICROPHONE") f = make_fd_file(-1, false, Device::Microphone);  // nt/microphone.cpp
         else if (d == u"PNTCAMERA") f = make_fd_file(-1, false, Device::Camera);  // nt/camera.cpp
+        else if (d == u"PNTVIDEO") f = make_fd_file(-1, false, Device::Video);  // nt/video.cpp
         else if (d == u"PNTANDROID") f = make_fd_file(-1, false, Device::Android);
+        else if (windows_mobile() && d.starts_with(u"ROOT#PNTMOTION#")) {
+            // WinRT opens sensor interfaces as the app itself. No client, including
+            // a service, needs write access or can change another reader's settings.
+            if (wants_write(access) || only_identifies()) return st::ACCESS_DENIED;
+            f = motion_open(d);
+        }
         else if (d == u"MMCSS\\MMTHREAD" || d == u"MMCSS\\TASKINDEX")
             opened = mmcss_open(*(f = make_fd_file(-1, false, Device::Mmcss)), d == u"MMCSS\\MMTHREAD", ea, ea_len);
         else if (d == u"HARDDISK0\\DR0") f = make_fd_file(-1, false, Device::RawDisk);  // nt/disk.cpp
@@ -271,6 +286,8 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
         else if (windows_mobile() && (f = ndis_open(d))) {}  // nt/ndis.cpp
         else if (windows_mobile() && (f = wifi_open(d))) {}  // nt/wifi.cpp
         else if (windows_mobile() && (f = ril_open(d))) {}   // nt/ril.cpp
+        else if (windows_mobile() && (f = wwan_open(d))) {}  // nt/ril.cpp
+        else if (windows_mobile() && (f = haptics_open(d))) {}  // nt/haptics.cpp
         if (!f) {
             PN_INFO("[file] device %s is not available", narrow(rp.device).c_str());
             return st::OBJECT_NAME_NOT_FOUND;
@@ -349,7 +366,13 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
         return s;
     }
     if (replaces) {
-        if (s = set_file_size(fd, 0); !nt_success(s)) {
+        // This takes the right to write to the file (above), not one of the handle: Windows.Storage replaces .setting files
+        // with a handle that may only ask for attributes. Such a handle does not get to write by it, and what refuses that
+        // later, for sections too, is that its host file is only open to read. So another one empties the file.
+        const int emptied = wants_write(access) ? fd : ::open(rp.host.c_str(), O_WRONLY | O_CLOEXEC);
+        s = emptied < 0 ? errno_status(errno) : set_file_size(emptied, 0);
+        if (emptied >= 0 && emptied != fd) ::close(emptied);
+        if (!nt_success(s)) {
             ::close(fd);
             return s;
         }
@@ -452,6 +475,7 @@ NTSYS(NtReadFile) {
     ssize_t n;
     if (f->dev == Device::RawDisk || static_cast<DiskPart>(f->part) == DiskPart::Volume) return st::INVALID_DEVICE_REQUEST;  // no sectors
     if (f->dev == Device::Afd) return afd_read_write(c, f, false);
+    if (f->dev == Device::Motion) return motion_read(c, f, buf, len);
     if (f->dev == Device::Wifi) return wifi_read(c, f, buf, len);
     if (f->dev == Device::Ril) return ril_read(c, f, buf, len);
     if (f->dev == Device::Pipe && f->sock) return pipe_read(c, f, buf, len);
@@ -900,7 +924,7 @@ static NTSTATUS query_attributes(u64 attrs, bool full, u64 out) {
     NTSTATUS s = object_path(attrs, path);
     if (!nt_success(s)) return s;
     ResolvedPath rp;
-    s = resolve_nt_path(path, rp);
+    s = resolve_nt_path(path, rp, true);
     PN_TRACE("    attributes of %s", narrow(path).c_str());
     if (!nt_success(s)) return s;
     if (!rp.device.empty()) return st::OBJECT_NAME_NOT_FOUND;
@@ -1225,9 +1249,11 @@ NTSYS(NtDeviceIoControlFile) {
         if (s < 0xC0000000) complete_io(c, c.arg(1), c.arg(4), s, info);
         return s;
     }
+    if (f->dev == Device::Motion) return motion_ioctl(c, f, c.arg32(5), c.arg(6), c.arg32(7), c.arg(8), c.arg32(9));
     if (f->dev == Device::Wifi) return wifi_ioctl(c, f, c.arg32(5), c.arg(6), c.arg32(7), c.arg(8), c.arg32(9));
     if (f->dev == Device::Pcw) return pcw_ioctl(c, f, c.arg32(5), c.arg(6), c.arg32(7), c.arg(8), c.arg32(9));
     if (f->dev == Device::Wmi) return wmi_ioctl(c, f, c.arg32(5), c.arg(6), c.arg32(7), c.arg(8), c.arg32(9));
+    if (f->dev == Device::Wwan) return wwan_ioctl(c, c.arg32(5), c.arg(8), c.arg32(9));
     if (f->dev == Device::CmNotify) {
         u64 info = 0;
         s = cm_notify_ioctl(*f, c.arg32(5), c.arg(6), c.arg32(7), c.arg(8), c.arg32(9), info);
@@ -1240,9 +1266,26 @@ NTSYS(NtDeviceIoControlFile) {
         complete_io(c, c.arg(1), c.arg(4), s, info);
         return s;
     }
+    if (f->dev == Device::Microphone) {
+        u64 info = 0;
+        s = microphone_ioctl(c.arg32(5), c.arg(8), c.arg32(9), info);
+        complete_io(c, c.arg(1), c.arg(4), s, info);
+        return s;
+    }
+    if (f->dev == Device::Haptics) {
+        s = haptics_ioctl(*f, c.arg32(5), c.arg(6), c.arg32(7));
+        if (nt_success(s)) complete_io(c, c.arg(1), c.arg(4), s, 0);
+        return s;
+    }
     if (f->dev == Device::Camera) {
         u64 info = 0;
         s = camera_ioctl(*f, c.arg32(5), c.arg(6), c.arg32(7), c.arg(8), c.arg32(9), info);
+        if (nt_success(s)) complete_io(c, c.arg(1), c.arg(4), s, info);
+        return s;
+    }
+    if (f->dev == Device::Video) {
+        u64 info = 0;
+        s = video_ioctl(*f, c.arg32(5), c.arg(6), c.arg32(7), c.arg(8), c.arg32(9), info);
         if (nt_success(s)) complete_io(c, c.arg(1), c.arg(4), s, info);
         return s;
     }

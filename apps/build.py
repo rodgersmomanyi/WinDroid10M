@@ -74,7 +74,7 @@ def manifest(a):
   <Applications>
     <Application Id="App" Executable="%(exe)s.exe" EntryPoint="%(name)s.App">
       <uap:VisualElements DisplayName="%(title)s" Description="%(about)s" BackgroundColor="transparent" Square150x150Logo="Assets\\Tile.png" Square44x44Logo="Assets\\Small.png">
-        <uap:DefaultTile Square71x71Logo="Assets\\Tile71.png" ShortName="%(title)s"><uap:ShowNameOnTiles><uap:ShowOn Tile="square150x150Logo" /></uap:ShowNameOnTiles></uap:DefaultTile>
+        <uap:DefaultTile Square71x71Logo="Assets\\Tile71.png" Wide310x150Logo="Assets\\Wide.png" ShortName="%(title)s"><uap:ShowNameOnTiles><uap:ShowOn Tile="square150x150Logo" /><uap:ShowOn Tile="wide310x150Logo" /></uap:ShowNameOnTiles></uap:DefaultTile>
         <uap:SplashScreen Image="Assets\\Splash.png" />%(turn)s
       </uap:VisualElements>%(extensions)s
     </Application>
@@ -84,27 +84,40 @@ def manifest(a):
        'extensions': '\n      <Extensions>%s</Extensions>' % ext if ext else '', 'capabilities': '\n  <Capabilities>%s</Capabilities>' % caps if caps else ''}
 
 
-def build(name, md):
-    app = os.path.join(HERE, name); a = json.loads(read(os.path.join(app, 'app.json'))); gen = os.path.join(OUT, name); program = a.get('program'); exe = program or a['exe']
-    pack = os.path.join(OUT, 'packages', '' if program else a['name'])  # a program without a window lies beside the packages
-    os.makedirs(gen, exist_ok=True); os.makedirs(pack, exist_ok=True)
+# The pictures: name, width, height, and how large the symbol is in it. The tile is in the accent colour, as Windows' own apps have it.
+# Start offers the wide size only for an app that has a wide picture.
+PICTURES = (('Small', 176, 176, 150), ('Tile71', 284, 284, 150), ('Tile', 450, 450, 200), ('Wide', 930, 450, 200), ('Splash', 1240, 600, 300), ('Store', 200, 200, 150))
+
+
+def linked(a, app, gen, pack, md):
+    program = a.get('program'); exe = program or a['exe']
     sources = [os.path.join(d, f) for d in (COMMON, app) for f in sorted(os.listdir(d)) if f.endswith(('.hpp', '.cpp'))]
     write(os.path.join(gen, 'winrt.gen.h'), winmd.Header(md).text('\n'.join(map(read, sources)))); write(os.path.join(gen, 'xaml.gen.h'), xaml_header(app))
     # The pdb names the files, and the exe has the pdb's checksum: so nothing may say where this folder is, or everyone would get other files.
     run = lambda *c: subprocess.run([x.replace(W+os.sep, '') for x in c], capture_output=True, text=True, cwd=W)
     r = run(LLVM+'clang++', *FLAGS, '-I', COMMON, '-I', gen, '-c', os.path.join(app, 'main.cpp'), '-o', os.path.join(gen, exe+'.obj'))
     said = r.stdout+r.stderr
-    if r.returncode: return name, said
+    if r.returncode: return False, said
     libs = [library(d) for d in ['KernelBase.dll', 'combase.dll']+a.get('dlls', [])]
     r = run(LLD, '/nologo', '/machine:arm64', '/entry:start', '/nodefaultlib', *(['/subsystem:console,10.0'] if program else ['/subsystem:windows,10.0', '/appcontainer']), '/opt:ref', '/opt:icf', '/debug', '/pdb:'+os.path.join(gen, exe+'.pdb'), '/pdbaltpath:'+exe+'.pdb', '/pdbsourcepath:/WinDroid',
             '/Brepro', '/map:'+os.path.join(gen, exe+'.map'), '/out:'+os.path.join(pack, exe+'.exe'), os.path.join(gen, exe+'.obj'), *libs)
     said += r.stdout+r.stderr
-    if r.returncode: return name, said
+    if r.returncode: return False, said
+    return True, said
+
+
+def build(name, md):
+    app = os.path.join(HERE, name); a = json.loads(read(os.path.join(app, 'app.json'))); gen = os.path.join(OUT, name); program = a.get('program'); exe = program or a['exe']
+    pack = os.path.join(OUT, 'packages', '' if program else a['name'])  # a program without a window lies beside the packages
+    os.makedirs(gen, exist_ok=True); os.makedirs(pack, exist_ok=True)
+    if 'stub' in a: write(os.path.join(pack, exe+'.exe'), a['stub']+'\r\n'); said = ''  # a manifest has to name a program, but the kernel makes no process of this one
+    else:
+        good, said = linked(a, app, gen, pack, md)
+        if not good: return name, said
     if program: return name, said+'%s.exe %s: program %d KB' % (exe, a['version'], os.path.getsize(os.path.join(pack, exe+'.exe'))//1024)
-    # The pictures: the tile in the accent colour with the symbol, as Windows' own apps have it.
-    mark = json.dumps([a['icon'], read(os.path.join(COMMON, 'icon.py'))]); stamp = os.path.join(gen, 'icon.txt')
+    mark = json.dumps([a['icon'], PICTURES, read(os.path.join(COMMON, 'icon.py'))]); stamp = os.path.join(gen, 'icon.txt')
     if not os.path.exists(stamp) or read(stamp) != mark or not os.path.exists(os.path.join(pack, 'Assets')):
-        for f, w, h, s in (('Small', 176, 176, 150), ('Tile71', 284, 284, 150), ('Tile', 450, 450, 200), ('Splash', 1240, 600, 300), ('Store', 200, 200, 150)): write(os.path.join(pack, 'Assets', f+'.png'), icon.png(a['icon'], w, h, s))
+        for f, w, h, s in PICTURES: write(os.path.join(pack, 'Assets', f+'.png'), icon.png(a['icon'], w, h, s))
         write(stamp, mark)
     write(os.path.join(pack, 'AppxManifest.xml'), manifest(a))
     write(os.path.join(pack, 'resources.pri'), pri.write(a['name'], LANGUAGES, strings(a), ['Assets\\'+f for f in sorted(os.listdir(os.path.join(pack, 'Assets')))]))

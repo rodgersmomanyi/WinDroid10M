@@ -14,9 +14,11 @@ import json, os, re, subprocess, sys
 
 BOT = 'github-actions[bot]'
 MARKER = re.compile(r'<!-- windroid-review:([0-9a-f]{40}) -->')
-MAX_ROUNDS = 8  # reviews of one pull request that start by themselves; more only by hand
+MAX_ROUNDS = 3  # reviews of one pull request that start by themselves; more only by hand
 SKIP_LABEL = 'skip-review'
 SEVERITIES = ['Blocker', 'Major', 'Minor', 'Nit']
+SERIOUS = SEVERITIES[:2]  # these get a comment on their line; the others are in the text of the review only
+LISTED = re.compile(r'^- \[(\w+)\] (.+) — `(.+):\d+`$', re.M)  # a finding in the text of a review, as listed() writes it
 CONFIG = re.compile(r'(claude(\.local)?\.md|agents\.md|\.claude|\.claude\.json|\.mcp\.json)', re.I)
 SECRET = re.compile(r'sk-ant-[A-Za-z0-9_-]{8}|gh[pousr]_[A-Za-z0-9]{20}|github_pat_[A-Za-z0-9_]{20}|-----BEGIN [A-Z ]*PRIVATE KEY-----')
 
@@ -30,7 +32,8 @@ TEXT = {
         'requirement': 'Requirement', 'approach': 'Approach', 'code': 'Code', 'evidence': 'Evidence', 'suggestions': 'Suggestions',
         'questions': 'Questions', 'testing': 'Testing', 'fix': 'Suggested fix', 'none': 'No reportable code issues found.',
         'notrun': 'Not run (this review only reads; it never runs code of a pull request).',
-        'outside': 'Findings outside the changed lines',
+        'outside': 'Findings outside the changed lines', 'small': 'Details of the minor findings',
+        'old': 'Still open from earlier reviews, unchanged',
         'foot': 'An automatic review by Claude: advice, not a decision. It can be wrong; say so in a reply and the next round reads it.',
     },
     'zh': {
@@ -42,7 +45,8 @@ TEXT = {
         'requirement': '需求合理性', 'approach': '实现方向', 'code': '代码实现', 'evidence': '依据', 'suggestions': '建议',
         'questions': '待澄清问题', 'testing': '验证情况', 'fix': '修复建议', 'none': '未发现可报告的代码缺陷。',
         'notrun': '未运行（自动评审只读代码，不会执行 PR 中的代码）。',
-        'outside': '不在改动行上的问题',
+        'outside': '不在改动行上的问题', 'small': '次要问题的说明',
+        'old': '之前提出、仍未改动的问题',
         'foot': '由 Claude 自动评审，仅供参考，不代表合并决定。如有误判请直接回复，下一轮评审会读到。',
     },
 }
@@ -177,37 +181,64 @@ def tame(text):
 
 def verdict(result):
     stages = [result['requirement']['status'], result['approach']['status']]
-    if 'needs_changes' in stages or any(f['severity'] in SEVERITIES[:2] for f in result['code']['findings']): return 'needs_changes'
+    code = result['code']
+    if 'needs_changes' in stages or any(f['severity'] in SERIOUS for f in code['findings'] + code['still_open']): return 'needs_changes'
     return next((s for s in ('needs_clarification', 'needs_evidence') if s in stages), 'pass')
 
 
-def render(result, lines, head, again):
-    """The body of the review and its comments on lines."""
+def place(f):
+    return f['path'].removeprefix('./').removeprefix('review-input/').removeprefix('head/')
+
+
+def identity(f):
+    return f['severity'], ' '.join(tame(f['title']).split()), place(f)
+
+
+def listed(f):
+    return '- [{}] {} — `{}:{}`'.format(*identity(f), f['line'])
+
+
+def split(code, own):
+    """The new findings, and one line for each old one: what the model calls still open, and what it has written out once more
+    although an earlier review has it (the same file, title and severity; the line may have moved)."""
+    known = {m for r in own for m in LISTED.findall(r['body'].replace('\r', ''))} | {identity(f) for f in code['still_open']}
+    new, old = [], {}
+    for f in sorted(code['still_open'] + code['findings'], key=lambda f: SEVERITIES.index(f['severity'])):
+        if identity(f) in known: old.setdefault(identity(f), f)
+        else: new.append(f)
+    return new, list(old.values())
+
+
+def render(result, lines, head, own):
+    """The body of the review and its comments on lines. own: the earlier reviews."""
     t = TEXT[result['language']]
-    findings = sorted(result['code']['findings'], key=lambda f: SEVERITIES.index(f['severity']))
+    findings, old = split(result['code'], own)
     bullets = lambda items: '\n'.join('- ' + tame(i) for i in items)
-    counts = [f'{n} {s}' for s in SEVERITIES if (n := sum(f['severity'] == s for f in findings))]
+    counts = [f'{n} {s}' for s in SEVERITIES if (n := sum(f['severity'] == s for f in findings + old))]
     verdict_ = verdict(result)
-    parts = [f"**{t['head'][verdict_]}**" + (f" ({', '.join(counts)})" if counts else ''), t['again' if again else 'first']]
+    parts = [f"**{t['head'][verdict_]}**" + (f" ({', '.join(counts)})" if counts else ''), t['again' if own else 'first']]
     for name in ('requirement', 'approach'):
         stage = result[name]
         parts += [f"**{t[name]} — {t[stage['status']]}**", tame(stage['summary'])]
         for key in ('evidence', 'suggestions'):
             if stage[key]: parts += [f'**{t[key]}**', bullets(stage[key])]
     parts += [f"**{t['code']} — {t[result['code']['status']]}**", tame(result['code']['summary'])]
-    comments, outside, index = [], [], []
+    comments, outside, small = [], [], []
     for f in findings:
-        path = f['path'].removeprefix('./').removeprefix('review-input/').removeprefix('head/')
+        path = place(f)
         title = f"[{f['severity']}] {tame(f['title'])}"
         body = f"{tame(f['body'])}\n\n**{t['fix']}**\n\n{tame(f['suggestion'])}"
-        index.append(f"- {title} — `{path}:{f['line']}`")
-        if f['line'] in lines.get(path, {}).get(f['side'], ()):
+        if f['severity'] not in SERIOUS:
+            small.append(f"**{title}** — `{path}:{f['line']}`\n\n{body}")
+        elif f['line'] in lines.get(path, {}).get(f['side'], ()):
             comments.append({'path': path, 'line': f['line'], 'side': f['side'], 'body': f'**{title}**\n\n{body}'})
         else:
             outside.append(f"**{title}** — `{path}:{f['line']}`\n\n{body}")
-    if index: parts.append('\n'.join(index))
-    elif result['code']['status'] == 'reviewed': parts.append(t['none'])
+    if findings: parts.append('\n'.join(map(listed, findings)))
+    elif result['code']['status'] == 'reviewed' and not old: parts.append(t['none'])
     if outside: parts += [f"**{t['outside']}**", *outside]
+    if small: parts += [f"<details><summary>{t['small']}</summary>", *small, '</details>']
+    if old: parts += [f"**{t['old']}**", '\n'.join(map(listed, old))]
     if result['questions']: parts += [f"**{t['questions']}**", bullets(result['questions'])]
     parts += [f"**{t['testing']}**", t['notrun']]
     if result['testing']: parts.append(bullets(result['testing']))
@@ -223,7 +254,7 @@ def publish():
     result = json.loads(raw)
     files = api_all(f'repos/{repo}/pulls/{number}/files')
     own = ours(api_all(f'repos/{repo}/pulls/{number}/reviews'))
-    body, comments = render(result, commentable(files), head, bool(own))
+    body, comments = render(result, commentable(files), head, own)
     if os.environ.get('DRY_RUN') == 'true':
         return print(json.dumps({'body': body, 'comments': comments}, ensure_ascii=False, indent=1))
     pr = api(f'repos/{repo}/pulls/{number}')
@@ -238,7 +269,7 @@ def publish():
     except subprocess.CalledProcessError:
         if not comments: raise
         print('::warning::GitHub refused the comments on lines: they go into the text of the review')
-        review = post(body=render(result, {}, head, bool(own))[0])
+        review = post(body=render(result, {}, head, own)[0])
     print(f"::notice::{verdict(result)}, {len(comments)} comments on lines: {review['html_url']}")
 
 

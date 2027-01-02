@@ -43,7 +43,7 @@ a child's device: came 1, killed: went 0
 taken up: lifetime 0 1, a query hears of its properties: 1
   its interface disabled 0, went 1
 closed: 19
-limits: 128 conditions 0, 0 found; 129 conditions 80070057, 129 properties 80070057
+limits: 128 conditions 0, 1 found; 129 conditions 80070057, 129 properties 80070057
   one process may listen 61 times more, then: 19; and after they have ended: 0 0
 end: 0 0 0
 [exit 0]

@@ -2,13 +2,62 @@
 
 Versions before 0.7.3 were never published; they are listed so that the numbers make sense.
 
-## 0.7.10
+## 0.8.2
 
-- **Camera and Camera+ open again when the GPU draws apps**: no more `0x887A0004`. Preview, photos and changing the camera work. Recording
-  video still does not.
-- **No more black screen for a second or two** in Word, Camera and other apps when the GPU draws apps.
-- **Missing text is back**: Excel's column letters and lower row numbers, and in some environments Word's text and some icons.
+- **Apps and games for Windows Phone 7 and 8 (`.xap`) can be installed**: those with a program of their own, such as Angry Birds, and those made with
+  Silverlight or XNA. "Unexpected token" on the page is gone, for other packages too. Files straight from the Store carry its copy protection and are
+  refused; a game that asks the Store runs as a trial.
+- **WinDroid runs on Android 9, 10 and 11**: tried in virtual machines, not on a phone yet. Windows is drawn without the phone's GPU there, and its
+  status bar does not show the signal of your SIM cards. On Android 8.1 an APK that you build yourself works; this one cannot be installed there.
+- **Windows' status bar shows the signal of your SIM cards**: bars, roaming and no service, for two cards at most. Calls and messages stay with Android.
+- **A switch for vibrations from Windows**: with it off, no program in Windows makes the phone vibrate (Settings of WinDroid).
+- **Apps can ask for an id of the phone**: it is a random one for each installation, not Android's.
+- Installing says what to do when Windows has as many apps from outside the Store as it allows (20), and its copies of the packages are deleted.
+- The picture no longer stays black with graphics drivers that draw nothing without a buffer of corners (SwiftShader 4.1).
+- The questions that WinDroid asks for a name or an address move above Android's keyboard.
+
+## 0.8.1
+
+- **Your Android apps in Windows' list and on Start**: with icons in Windows' style, each in its own colour or all in Windows'. A tap opens the app
+  itself, in Android. You choose which ones in Settings > Android apps; it is off at first. New ones are added by themselves, and what is uninstalled
+  disappears.
+- **Windows as the phone's home screen**: Android's Home button leads to Start. It is on the same page, and off at first. While Windows is off, a plain
+  list opens the Android apps.
+- **New app in Windows, App Settings**: it opens WinDroid's settings. It is on Start from the beginning, in a free place, so your tiles stay where they
+  are. You can unpin it, but not uninstall it.
+- **Wide tiles for Android's apps and our own**: the arrow on a tile now also makes it a rectangle.
+- **Windows fills the screen by default**: it has the phone's own resolution, below the status bar (*Use native device resolution* in Settings > System).
+- **Turned off is off**: coming back from the settings or from the list of Android's apps, or pressing Home, does not start Windows any more. The button
+  on its page does, and WinDroid's icon.
+- **Pin WinDroid**: it is in Settings > Android apps now, and Android apps open while it is pinned, too. A few need it to be
+  unpinned for that; Android asks again when you come back.
+- **Less work for the phone**: the screen's picture takes a shorter way to the display, programs wake each other less often, and a suspended 32-bit app
+  gives back the memory of its translated code.
+- **Games for Windows Phone 7 that play music**: they no longer end at the start (Plants vs. Zombies did), as the media library's service is there now.
+- Tiles of Android's apps are no longer lost if Windows is turned off while it is taking in changes.
+- *Restart* and *Turn off* are side by side in Settings > System.
+
+## 0.8.0
+
+- **The gear for the settings is in Windows' bar now, right of the search key**: it shows itself for 5 seconds at the start. Later, tap its
+  place: it is there for 3 seconds, and a tap on it opens the settings. It comes and goes with the bar. The settings look like a page of Windows, have a
+  search, and Windows' three keys below.
+- **Windows' own Camera records videos with sound**: no more `0xA00F425D`. Android asks for the microphone at the first one. The phone encodes
+  them, which makes them much smoother than with Windows' own encoder. Other Windows programs can record sound, too.
+- **Videos and AAC sound play**: H.264 videos in Photos, File Explorer and Movies & TV, with small pictures of them in the lists; the phone decodes
+  them. `.m4a` and `.aac` files can be recorded and played, for Voice Recorder and other apps.
+- **Repairs for drawing apps with the GPU**: Camera and Camera+ open again (`0x887A0004`), no more black screen for a second or two in Word and other
+  apps, and missing text is back, such as Excel's column letters.
+- **Wi-Fi page, vibration and motion sensors**: Windows' Wi-Fi page shows the phone's networks and opens Android's list to choose one. Programs can make the
+  phone vibrate. They can read its motion sensors if you allow it (Settings > System).
+- **Full screen**: Windows can use the phone's own resolution instead of 16:9, on request up to the camera (Settings > System; off at first, experimental).
+- **Restart Windows and pin WinDroid** from Settings > System. While Windows starts or ends, its own words for that are shown.
 - **Windows no longer stays black after an update** that was installed while it was running.
+- **Apps for Windows Phone 7 and 8 go on where they were** when they are opened again from Start.
+- **32-bit programs**: some run faster, and compiling them ahead can be skipped.
+- Windows' pages Storage and About show the right values, and connections no longer wait for IPv6 where it leads nowhere.
+
+The test versions of 0.8.0 were called 0.7.10-beta1 to beta5.
 
 ## 0.7.9
 

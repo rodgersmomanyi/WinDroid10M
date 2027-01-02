@@ -16,6 +16,7 @@ an app opens a file there
   take it: error 5
   attributes: error 5
   overwrite: error 5
+  overwrite, only to read: error 5
   empty: error 5
   whatever is allowed: yes
     then write: error 5

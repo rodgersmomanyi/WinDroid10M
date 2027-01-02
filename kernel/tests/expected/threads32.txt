@@ -1,3 +1,4 @@
+highest node: 1, 0
 threads: 6 of 6; words right, 64 bits right, bytes right, lock right, section right
 one after the other: 100 of 100
 suspended 100 times: in the loop 100, counted on 100, registers right 100

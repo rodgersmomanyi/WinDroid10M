@@ -1,6 +1,5 @@
 package run.w10m.app
 
-import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -43,7 +42,7 @@ class SessionService : Service() {
         private var lastProgressNotifyMs = 0L
 
         private fun notification(context: Context): Notification {
-            val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+            val open = PendingIntent.getActivity(context, 0, Home.windows(context), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             val off = PendingIntent.getService(context, 1, Intent(context, SessionService::class.java).setAction(OFF), PendingIntent.FLAG_IMMUTABLE)
             val b = Notification.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_tiles).setContentIntent(open).setOngoing(true)
             val session = Session.get(context)
@@ -82,7 +81,7 @@ class SessionService : Service() {
             wanted = true
             try {
                 context.startForegroundService(Intent(context, SessionService::class.java))
-            } catch (e: ForegroundServiceStartNotAllowedException) { // the user has just left
+            } catch (e: IllegalStateException) { // the user has just left
                 Log.i(Session.TAG, "service", e)
             }
         }

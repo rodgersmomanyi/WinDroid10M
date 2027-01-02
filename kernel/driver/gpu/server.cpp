@@ -418,6 +418,7 @@ struct MemoryBlock {
     u64 size = 0;
 };
 std::vector<MemoryBlock> g_blocks;
+constexpr u64 kBlock = 16u << 20, kWarm = 64u << 20;
 
 Piece take_memory(const VkMemoryRequirements& r) {
     u32 t = memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
@@ -439,9 +440,25 @@ Piece take_memory(const VkMemoryRequirements& r) {
         if (pass) break;
         MemoryBlock m;
         m.type = t;
-        m.size = std::max<u64>(size, size > 16u << 20 ? size : 64u << 20);
+        // Allocate 16 MB slabs for small resources (<= 8 MB) and exact-size blocks above that so kgsl doesn't
+        // fragment/starve on 64 MB requests when several apps share Adreno.
+        m.size = size > (kBlock / 2) ? size : kBlock;
         VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, m.size, t};
-        if (VkResult e = vkAllocateMemory(g_dev, &ma, nullptr, &m.memory)) die("out of memory", e);
+        VkResult e = vkAllocateMemory(g_dev, &ma, nullptr, &m.memory);
+        if ((e == VK_ERROR_OUT_OF_DEVICE_MEMORY || e == VK_ERROR_OUT_OF_HOST_MEMORY) && m.size > size) {
+            m.size = size;
+            ma.allocationSize = m.size;
+            e = vkAllocateMemory(g_dev, &ma, nullptr, &m.memory);
+        }
+        if (e == VK_ERROR_OUT_OF_DEVICE_MEMORY || e == VK_ERROR_OUT_OF_HOST_MEMORY) {
+            for (auto& old : g_blocks)
+                if (old.memory && old.free.size() == 1 && old.free[0].second == old.size) {
+                    vkFreeMemory(g_dev, old.memory, nullptr);
+                    old = {};
+                }
+            e = vkAllocateMemory(g_dev, &ma, nullptr, &m.memory);
+        }
+        if (e) die("out of memory", e);
         m.free.push_back({0, m.size});
         u32 at = 0;
         while (at < g_blocks.size() && g_blocks[at].memory) ++at;
@@ -459,8 +476,34 @@ void give_memory(const Piece& p) {
     if (it != m.free.begin())
         if (auto before = it - 1; before->first + before->second == it->first) before->second += it->second, m.free.erase(it);
     if (m.free.size() == 1 && m.free[0].second == m.size) {
-        vkFreeMemory(g_dev, m.memory, nullptr);
-        m = {};
+        // Keep one empty block per memory type warm so transient UI surfaces (e.g. Action Center)
+        // don't thrash vkAllocateMemory/vkFreeMemory on every open/close; a surface of the whole screen has a block of its
+        // own. Not that of a very large image. After 2 s without work the warm ones go too, see run.
+        bool let_go = m.size > kWarm;
+        for (auto& o : g_blocks)
+            if (&o != &m && o.memory && o.type == m.type && o.free.size() == 1 && o.free[0].second == o.size) {
+                let_go = true;
+                break;
+            }
+        if (let_go) {
+            vkFreeMemory(g_dev, m.memory, nullptr);
+            m = {};
+        }
+    }
+}
+
+bool has_empty_blocks() {
+    for (const auto& m : g_blocks)
+        if (m.memory && m.free.size() == 1 && m.free[0].second == m.size) return true;
+    return false;
+}
+
+void release_empty_blocks() {
+    for (auto& m : g_blocks) {
+        if (m.memory && m.free.size() == 1 && m.free[0].second == m.size) {
+            vkFreeMemory(g_dev, m.memory, nullptr);
+            m = {};
+        }
     }
 }
 
@@ -2578,7 +2621,28 @@ void run(const Command* c) {
                 if (head != tail) break;
                 const timespec quiet{2, 0};
                 const bool unsaved = g_pipelines_built != g_pipelines_saved;
-                if (syscall(SYS_futex, &g_header->sleeping, FUTEX_WAIT, 1, unsaved ? &quiet : nullptr, nullptr, 0) && errno == ETIMEDOUT) save_pipeline_cache();
+                const bool trim = has_empty_blocks();
+                bool has_trash = false;
+                {
+                    std::lock_guard lk(g_mu);
+                    for (Submission* s : g_idle)
+                        if (!s->trash.empty()) { has_trash = true; break; }
+                }
+                if (syscall(SYS_futex, &g_header->sleeping, FUTEX_WAIT, 1, (unsaved || trim || has_trash) ? &quiet : nullptr, nullptr, 0) && errno == ETIMEDOUT) {
+                    if (unsaved) save_pipeline_cache();
+                    // Flush deferred resource destructions on completed submissions before freeing empty blocks.
+                    std::vector<std::function<void()>> todo;
+                    {
+                        std::lock_guard lk(g_mu);
+                        for (Submission* s : g_idle)
+                            if (!s->trash.empty()) {
+                                todo.insert(todo.end(), std::make_move_iterator(s->trash.begin()), std::make_move_iterator(s->trash.end()));
+                                s->trash.clear();
+                            }
+                    }
+                    for (auto& t : todo) t();
+                    if (trim || !todo.empty()) release_empty_blocks();
+                }
                 head = __atomic_load_n(&g_header->head, __ATOMIC_ACQUIRE);
             }
             g_header->sleeping = 0;

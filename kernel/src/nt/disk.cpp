@@ -59,7 +59,7 @@ PartitionInfo partition_info(const Volume& v) {
     p.number = v.number;
     std::memcpy(p.type, kBasicData, 16);
     std::memcpy(p.id, v.guid.data(), 16);
-    p.attributes = v.letter ? 0 : kNoDriveLetter;
+    p.attributes = (v.letter || v.alias) ? 0 : kNoDriveLetter;
     v.label.copy(p.name, 35);
     return p;
 }

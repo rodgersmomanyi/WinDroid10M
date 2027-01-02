@@ -112,6 +112,8 @@ NTSTATUS list_adapters(u64 count_at, u64 list) {
 
 }  // namespace
 
+bool draws_on_gpu() { return two_adapters() || (windows_mobile() && chosen_for_gpu() && gpu_fit()); }
+
 namespace dxgk {
 Object::~Object() {
     u64 whole = 0;
@@ -294,9 +296,9 @@ constexpr u32 kInternal = 0x80000000;  // DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERN
 
 // DISPLAYCONFIG_VIDEO_SIGNAL_INFO {pixel rate, lines and pictures in a second, visible and total size, standard, line order}
 static void describe_signal(u64 p) {
-    const u32 w = g_config.screen_w, h = g_config.screen_h;
-    *gp<u64>(p) = u64(w) * h * 60;
-    const u32 rest[10] = {h * 60, 1, 60, 1, w, h, w, h, 255 /* some other standard */, 1 /* progressive */};
+    const u32 w = g_config.screen_w, h = g_config.screen_h, rate = g_config.refresh_rate;
+    *gp<u64>(p) = u64(w) * h * rate;
+    const u32 rest[10] = {h * rate, 1, rate, 1, w, h, w, h, 255 /* some other standard */, 1 /* progressive */};
     std::memcpy(gp<void>(p + 8), rest, sizeof rest);
 }
 
@@ -326,7 +328,7 @@ NTSYS(NtUserQueryDisplayConfig) {
     // DISPLAYCONFIG_PATH_INFO {source {LUID, id, mode, status}, target {LUID, id, mode, technology, rotation, scaling,
     // refreshed so often, line order, there, status}, flags}
     const u32 path[18] = {luid, kLuidHigh, 0, 0, 1 /* in use */,
-                          luid, kLuidHigh, 0, 1, kInternal, 1 /* not rotated */, 1 /* not scaled */, 60, 1, 1, 1, 1 /* in use */,
+                          luid, kLuidHigh, 0, 1, kInternal, 1 /* not rotated */, 1 /* not scaled */, g_config.refresh_rate, 1, 1, 1, 1 /* in use */,
                           1 /* active */};
     std::memcpy(gp<void>(paths), path, sizeof path);
     // DISPLAYCONFIG_MODE_INFO {source 1 or target 2, id, LUID, the mode}
@@ -401,7 +403,7 @@ NTSYS(NtUserDisplayConfigGetDeviceInfo) {
         put(p + 0x67C, u"\\\\.\\DISPLAY1");
         *gp<u32>(p + 0x784) = static_cast<u32>(g_config.screen_w);
         *gp<u32>(p + 0x788) = static_cast<u32>(g_config.screen_h);
-        *gp<u32>(p + 0x790) = 60;  // refreshed so often in a second,
+        *gp<u32>(p + 0x790) = g_config.refresh_rate;  // refreshed so often in a second,
         *gp<u32>(p + 0x794) = 1;
         *gp<u32>(p + 0x798) = 1;  // not rotated,
         *gp<u32>(p + 0x79C) = 1;  // line by line
@@ -646,8 +648,7 @@ static NTSTATUS present_composed(u64 p, u32 flags, const std::shared_ptr<Object>
             const u32* in = gp<u32>(src->memory + u64(y) * a.pitch);
             u32* out = f->pixels.data() + size_t(y) * a.width;
             if (!rgba) std::copy(in + r.left, in + std::max(r.left, r.right), out + r.left);
-            else
-                for (i32 x = r.left; x < r.right; ++x) out[x] = (in[x] & 0xFF00FF00) | (in[x] >> 16 & 0xFF) | (in[x] & 0xFF) << 16;
+            else if (r.right > r.left) swizzle_rb_copy(out + r.left, in + r.left, static_cast<size_t>(r.right - r.left));
         }
     }
     f->opaque = a.format == 88;
@@ -711,21 +712,6 @@ NTSYS(NtGdiDdDDIPresent) {
     if (auto d = dc_get(h)) put_frame(*d, to, *b, from, rgba);
     release_dc(h);
     if (!(flags & 1)) frame_done(p);
-    return st::SUCCESS;
-}
-
-// D3DKMT_GETSCANLINE {hAdapter, source, in the vertical blank:8 @8 out, line@0xC out}: Direct3D 9 asks until
-// the picture is where it wants to present. There is no such beam: a clock tells, at 60 pictures a second.
-NTSYS(NtGdiDdDDIGetScanLine) {
-    u64 p = c.arg(0);
-    if (!p || !is_adapter(*gp<u32>(p))) return st::INVALID_PARAMETER;
-    timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    constexpr u64 kPicture = 1'000'000'000 / 60;
-    u64 height = static_cast<u64>(screen()->height), blank = height / 24 + 1;
-    u64 line = (u64(t.tv_sec) * 1'000'000'000 + u64(t.tv_nsec)) % kPicture * (height + blank) / kPicture;
-    *gp<u8>(p + 8) = line >= height;
-    *gp<u32>(p + 0xC) = static_cast<u32>(line >= height ? 0 : line);
     return st::SUCCESS;
 }
 

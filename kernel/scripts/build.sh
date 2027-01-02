@@ -15,6 +15,8 @@ if [[ -f "$OUT/sources.built" ]]; then
 elif [[ -f "$OUT/build.ninja" ]]; then
   first=(--clean-first)
 fi
+# Not the app's minSdk: the kernel is static and brings its own libc, so it runs on older versions as well. Below 29 the compiler
+# would keep thread-local variables in allocated memory, where the signal handlers must not look for them.
 cmake -S "$ROOT" -B "$OUT" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-31 \

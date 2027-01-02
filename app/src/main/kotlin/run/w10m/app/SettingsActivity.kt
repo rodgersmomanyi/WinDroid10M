@@ -2,19 +2,28 @@ package run.w10m.app
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.AlertDialog
+import android.app.admin.DevicePolicyManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
+import android.system.Os
 import android.text.TextUtils
 import android.text.format.DateUtils
 import android.text.format.Formatter
@@ -24,8 +33,6 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.view.WindowInsets
-import android.view.WindowInsetsController
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -34,18 +41,23 @@ import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
 import java.io.File
+import kotlin.concurrent.thread
 import kotlin.math.abs
 
 /**
  * The app's settings, opened from the launcher icon's long-press shortcut (`res/xml/shortcuts.xml`, patterned after
  * `tiann/iDroid`) or by the menu button over Windows. They are made as Windows' own are: a list of pages, and on each page
- * headings with what belongs to them; at the foot Windows' buttons, Back and Start.
+ * headings with what belongs to them. [Stage] puts them where Windows' screen is, with Windows' keys at the foot.
  */
 class SettingsActivity : Activity() {
     private enum class Page(val title: Int) {
-        LIST(R.string.settings_title), SYSTEM(R.string.settings_system), FILES(R.string.settings_section_transfer),
-        IMAGE(R.string.settings_section_image), UPDATE(R.string.settings_section_update), LOGS(R.string.settings_view_logs)
+        LIST(R.string.settings_title), SYSTEM(R.string.settings_system), APPS(R.string.android_apps), FILES(R.string.settings_section_transfer),
+        IMAGE(R.string.settings_section_image), UPDATE(R.string.settings_section_update), LOGS(R.string.settings_view_logs),
+        FOUND(R.string.settings_found)
     }
+
+    /** Something that the search knows: its name, what is said about it, and where it is. */
+    private class Known(val page: Page, val title: String, val about: String, val view: View)
 
     private enum class LogSource(val title: Int) { KERNEL(R.string.settings_logs_kernel), UNPACK(R.string.settings_logs_unpack), PREVIOUS(R.string.settings_logs_previous) }
 
@@ -56,6 +68,21 @@ class SettingsActivity : Activity() {
 
     private lateinit var pages: Map<Page, View>
     private var page = Page.LIST
+    private lateinit var stage: Stage
+
+    // The search
+    private val known = ArrayList<Known>()
+    /** The page that is being made. */
+    private var making = Page.LIST
+    private lateinit var find: FindBox
+    private lateinit var findAgain: FindBox
+    private lateinit var suggestions: LinearLayout
+    private lateinit var offer: View
+    private lateinit var results: LinearLayout
+    private lateinit var resultsTitle: View
+    /** The page was reached by a result: Back leads to the others. */
+    private var byResult = false
+
     private var logSource = LogSource.KERNEL
     private var detailed = false
 
@@ -65,11 +92,28 @@ class SettingsActivity : Activity() {
     // System
     private lateinit var systemBusy: Bar
     private lateinit var systemState: TextView
+    private lateinit var restart: Button
     private lateinit var power: Button
+    private lateinit var networkStatus: TextView
+    private var network: DefaultNetwork? = null
     private lateinit var graphics: View
     private lateinit var refreshValue: TextView
+    private lateinit var resolutionValue: TextView
     private lateinit var aotSummary: TextView
     private lateinit var aotButton: Button
+
+    // Android apps
+    private lateinit var appsBusy: Bar
+    private lateinit var appsState: TextView
+    private lateinit var appsAgain: Button
+    private lateinit var appsHow: View
+    private lateinit var appsHome: Toggle
+    private lateinit var pin: Button
+    private lateinit var pinHint: TextView
+    private lateinit var appsCount: TextView
+    private lateinit var appRows: AppRows
+    private val appToggles = HashMap<String, Toggle>()
+    private var apps = emptyList<AndroidApps.PhoneApp>()
 
     // Files & Windows Apps
     private lateinit var portalToggle: Toggle
@@ -99,10 +143,19 @@ class SettingsActivity : Activity() {
     private lateinit var logText: TextView
 
     private val onUpdate: (AppUpdater.State) -> Unit = { if (!isDestroyed) showUpdate(it) }
+    private val onApps: (AndroidApps.State) -> Unit = { if (!isDestroyed) showAppsState(it) }
     private val onSession: (Session.State) -> Unit = { if (!isDestroyed) showWindows() }
     private val refreshLog = object : Runnable {
         override fun run() {
             showLog()
+            main.postDelayed(this, 1000)
+        }
+    }
+
+    /** Android tells nobody that the user has unpinned the app with its gesture, and the page keeps the focus then. */
+    private val refreshPinning = object : Runnable {
+        override fun run() {
+            if (page == Page.APPS) showPinning()
             main.postDelayed(this, 1000)
         }
     }
@@ -115,39 +168,43 @@ class SettingsActivity : Activity() {
         updater = AppUpdater.get(this)
         updater.onAppStart()
         look = Look(this)
-        window.setBackgroundDrawable(ColorDrawable(look.chrome))
+        window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
 
         pages = mapOf(
-            Page.LIST to listPage(), Page.SYSTEM to systemPage(), Page.FILES to filesPage(),
-            Page.IMAGE to imagePage(), Page.UPDATE to updatePage(), Page.LOGS to logsPage(),
+            Page.LIST to listPage(), Page.SYSTEM to systemPage(), Page.APPS to appsPage(), Page.FILES to filesPage(),
+            Page.IMAGE to imagePage(), Page.UPDATE to updatePage(), Page.LOGS to logsPage(), Page.FOUND to foundPage(),
         )
-        val frame = FrameLayout(this).apply { pages.values.forEach { addView(it, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)) } }
-        val foot = foot()
-        setContentView(look.column().apply {
-            addView(frame, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-            addView(foot, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            setOnApplyWindowInsetsListener { _, insets ->
-                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                frame.setPadding(bars.left, bars.top, bars.right, 0)
-                foot.setPadding(bars.left + epx(12), 0, bars.right + epx(12), bars.bottom)
-                insets
-            }
-        })
-        Look.bars(this)
-        Look.dress(this, look.colors.light)
-        // Windows' own buttons are there in its place.
-        window.insetsController?.apply {
-            systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            hide(WindowInsets.Type.navigationBars())
-        }
+        val frame = FrameLayout(this).apply { pages.values.forEach {
+            it.isFocusable = false // or Android lights up the whole page for who has a keyboard
+            addView(it, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        } }
+        stage = Stage(this, look, frame, ::back, { openWindows(startScreen = true) }, ::search)
+        stage.open()
+        // While one writes, there is more room for what is found.
+        frame.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> frame.post { resultsTitle.showIf(!stage.keyboardUp) } }
         if (Build.VERSION.SDK_INT >= 33) onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, ::back)
         page = savedInstanceState?.getString(PAGE)?.let(Page::valueOf) ?: asked()
         pages.forEach { (which, view) -> view.visibility = if (which == page) View.VISIBLE else View.GONE }
         opened()
+        if (savedInstanceState != null) return
+        stage.arrive()
+        if (intent.getStringExtra(PAGE) == SEARCH) stage.post(::search)
+    }
+
+    /** Also when Android's Back or a result ends it: around the page nothing moves. */
+    override fun finish() {
+        super.finish()
+        atOnce()
     }
 
     /** The page that the activity was opened for. */
     private fun asked() = if (intent.getStringExtra(PAGE) == LOGS) Page.LOGS else Page.LIST
+
+    /** A new size of the display does not always make the page again. */
+    override fun onConfigurationChanged(new: Configuration) {
+        super.onConfigurationChanged(new)
+        updateResolutionLabel()
+    }
 
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
@@ -161,17 +218,29 @@ class SettingsActivity : Activity() {
         updater.onActivityResumed(this)
         updater.addListener(onUpdate)
         session.watch(onSession)
+        session.androidApps.watch(onApps)
+        if (page == Page.APPS) loadApps()
         showPortalState()
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        val callback = DefaultNetwork { showNetwork() }
+        network = callback
+        // Without a network the callback says nothing.
+        if (connectivity.activeNetwork == null) showNetwork()
+        connectivity.registerDefaultNetworkCallback(callback, main)
         if (page == Page.LOGS) main.post(refreshLog)
+        main.post(refreshPinning)
     }
 
     override fun onPause() {
+        network?.let { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) }
+        network = null
         session.unwatch(onSession)
+        session.androidApps.unwatch(onApps)
         updater.removeListener(onUpdate)
         updater.settingsInFront = false
         updater.onActivityPaused(this)
         main.removeCallbacks(refreshLog)
-        if (intent.getBooleanExtra(FROM_WINDOWS, false) && (session.state == Session.State.Off || session.state == Session.State.Closing)) session.stayOff = true
+        main.removeCallbacks(refreshPinning)
         super.onPause()
     }
 
@@ -181,19 +250,32 @@ class SettingsActivity : Activity() {
     }
 
     /** From a page to the list, unless the page was asked for from elsewhere. */
-    private fun back() = if (page != asked()) go(Page.LIST) else finish()
+    private fun back() {
+        when {
+            offer.visibility == View.VISIBLE -> find.clear()
+            byResult && page != Page.FOUND -> go(Page.FOUND)
+            page == Page.LIST || page == asked() && !byResult -> finish()
+            else -> go(Page.LIST)
+        }
+    }
 
     @Deprecated("Only called before Android 13")
     override fun onBackPressed() = back()
 
     private fun go(to: Page) {
         if (to == page) return
-        look.turn(pages.getValue(page), pages.getValue(to), deeper = to != Page.LIST)
+        look.turn(pages.getValue(page), pages.getValue(to), deeper = to != Page.LIST && !(byResult && to == Page.FOUND))
+        if (to == Page.LIST || to == Page.FOUND) byResult = false
         page = to
+        find.leave()
+        find.clear()
+        findAgain.leave()
         opened()
     }
 
     private fun opened() {
+        if (page == Page.APPS) showPinning()
+        if (page == Page.APPS) loadApps()
         main.removeCallbacks(refreshLog)
         if (page == Page.LOGS) {
             chooseLog()
@@ -205,12 +287,12 @@ class SettingsActivity : Activity() {
 
     /** To the page that shows how far Windows is, or Windows, as the user has left it or with its Start screen. */
     private fun openWindows(startScreen: Boolean = false) {
-        session.stayOff = false
         if (startScreen && session.state == Session.State.Running) {
             session.link?.key(0x5B, true) // VK_LWIN
             session.link?.key(0x5B, false)
         }
-        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+        startActivity(Home.windows(this).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+        atOnce()
         finish()
     }
 
@@ -222,25 +304,13 @@ class SettingsActivity : Activity() {
         addView(look.icon(R.drawable.ic_settings, look.colors.accent), LinearLayout.LayoutParams(epx(24), epx(24)).apply { marginStart = epx(12) })
         addView(look.text(face = Look.Face.SEMIBOLD).apply {
             setText(what.title)
-            isAccessibilityHeading = true
+            asHeading()
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = epx(11) })
-    }
-
-    /**
-     * Two of the buttons that Windows has below its screen, where it has them and for what it has them. The third is for its
-     * search, which no key from outside opens (08-input.md).
-     */
-    private fun foot() = look.row().apply {
-        setBackgroundColor(look.foot)
-        val color = if (look.colors.light) look.fore else look.part(0.75f)
-        fun cell(what: View) = addView(what, LinearLayout.LayoutParams(0, epx(48), 1f))
-        cell(look.iconButton(R.drawable.ic_back, R.string.back, color, ::back))
-        cell(look.iconButton(R.drawable.ic_tiles, R.string.key_start, color) { openWindows(startScreen = true) })
-        cell(View(context))
     }
 
     /** Headings, and what belongs to them. [busy] runs along below the title. */
     private fun page(what: Page, busy: Bar? = null, fill: LinearLayout.() -> Unit) = look.column().apply {
+        making = what
         setBackgroundColor(look.back)
         isClickable = true // what is under it must not be tapped as they change places
         addView(header(what))
@@ -253,14 +323,23 @@ class SettingsActivity : Activity() {
         }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
     }
 
-    private fun LinearLayout.heading(what: Int, first: Boolean = false) = addView(look.heading(getString(what)), look.full(if (first) 22 else 36))
+    private fun LinearLayout.heading(what: Int, first: Boolean = false) = addView(look.heading(getString(what)).also { know(what, it) }, look.full(if (first) 22 else 36))
+
+    /** The search finds this view on the page that is being made. */
+    private fun know(title: Int, view: View, about: Int? = null) {
+        known += Known(making, getString(title), about?.let(::getString).orEmpty(), view)
+    }
+
+    /** A button that the search finds. */
+    private fun LinearLayout.command(what: Int, above: Int, tap: () -> Unit) = addView(look.button(what, tap).also { know(what, it) }, look.own(above))
 
     private fun LinearLayout.toggle(what: Int, about: Int, on: Boolean, turned: (Boolean) -> Unit) {
         addView(look.text().apply {
             setText(what)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO // the switch says it
+            know(what, this, about)
         }, look.full(12))
-        addView(Toggle(context, look, what, on, turned), look.own(2))
+        addView(Toggle(context, look, getString(what), on, turned), look.own(2))
         addView(look.text(13f, look.soft).apply { setText(about) }, look.full(4))
     }
 
@@ -270,49 +349,457 @@ class SettingsActivity : Activity() {
         setBackgroundColor(look.chrome)
         isClickable = true
         addView(header(Page.LIST))
-        addView(look.scroll(look.column().apply {
+        find = FindBox(context, look, R.string.settings_find, ::suggest) { go(Page.FOUND, it) }
+        addView(find, look.full(8).apply {
+            marginStart = epx(12)
+            marginEnd = epx(12)
+        })
+        val list = look.scroll(look.column().apply {
             setPadding(0, epx(8), 0, epx(24))
             fun entry(icon: Int, to: Page) {
                 val (row, text) = look.entry(icon, to.title) { go(to) }
                 about[to] = text
                 addView(row, look.full(0))
             }
-            entry(R.drawable.ic_system, Page.SYSTEM)
-            entry(R.drawable.ic_files, Page.FILES)
-            entry(R.drawable.ic_image, Page.IMAGE)
-            entry(R.drawable.ic_update, Page.UPDATE)
-            entry(R.drawable.ic_log, Page.LOGS)
-        }), LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            ICONS.forEach { (page, icon) -> entry(icon, page) }
+        })
+        suggestions = look.column()
+        offer = look.scroll(suggestions).apply {
+            isFillViewport = false
+            background = GradientDrawable().apply {
+                setColor(look.sheet)
+                setStroke(epx(1), 0xFF767676.toInt())
+            }
+            setPadding(epx(1), epx(1), epx(1), epx(1))
+            visibility = View.GONE
+        }
+        addView(FrameLayout(context).apply {
+            addView(list, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(offer, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                marginStart = epx(12)
+                marginEnd = epx(12)
+            })
+        }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+    }
+
+    // ── The search ──────────────────────────────────────────────────────────
+
+    /** The page of what was found, as Windows' own settings have it. */
+    private fun foundPage() = look.column().apply {
+        setBackgroundColor(look.back)
+        isClickable = true
+        addView(look.column().apply {
+            setBackgroundColor(look.chrome)
+            resultsTitle = header(Page.FOUND)
+            addView(resultsTitle)
+            findAgain = FindBox(context, look, R.string.settings_find, ::showFound, ::showFound)
+            addView(findAgain, look.full(8).apply {
+                marginStart = epx(12)
+                marginEnd = epx(12)
+                bottomMargin = epx(12)
+            })
+        }, look.full(0))
+        results = look.column().apply { setPadding(epx(12), epx(4), epx(12), epx(24)) }
+        addView(look.scroll(results), LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+    }
+
+    /** The key for it: from every page to the box, as Windows' leads to its own search from everywhere. */
+    private fun search() {
+        if (page != Page.FOUND) go(Page.LIST)
+        (if (page == Page.FOUND) findAgain else find).write()
+    }
+
+    private fun go(to: Page, words: String) {
+        findAgain.words = words
+        go(to)
+    }
+
+    /** Whether it is on its page now: some things are only there when they can be used. */
+    private fun Known.there(): Boolean {
+        val top = pages.getValue(page)
+        var v = view
+        while (v !== top) {
+            if (v.visibility != View.VISIBLE) return false
+            v = v.parent as? View ?: return false
+        }
+        return true
+    }
+
+    /** What has all the words in its name or in what is said about it; those come first whose name begins with them. */
+    private fun found(words: String): List<Known> {
+        val parts = words.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return emptyList()
+        val pageNames = ICONS.keys.map { Known(it, getString(it.title), about[it]?.text?.toString().orEmpty(), pages.getValue(it)) }
+        return (pageNames + known.filter { it.there() })
+            .filter { k -> parts.all { it in k.title.lowercase() || it in k.about.lowercase() } }
+            .distinctBy { it.page to it.title }
+            .sortedBy { k ->
+                val title = k.title.lowercase()
+                when {
+                    title.startsWith(parts[0]) -> 0
+                    title.split(' ').any { it.startsWith(parts[0]) } -> 1
+                    parts.all { it in title } -> 2
+                    else -> 3
+                }
+            }
+    }
+
+    private fun suggest(words: String) {
+        val all = found(words)
+        suggestions.removeAllViews()
+        all.take(SUGGESTIONS).forEach { suggestions.addView(result(it, look.colors.accent, byResult = false), look.full(0)) }
+        offer.showIf(all.isNotEmpty())
+    }
+
+    private fun showFound(words: String) {
+        val all = found(words)
+        results.removeAllViews()
+        all.forEach { results.addView(result(it, look.fore, byResult = true), look.full(0)) }
+        if (all.isEmpty() && words.isNotBlank()) results.addView(look.text().apply { text = getString(R.string.settings_found_none, words.trim()) }, look.full(6))
+    }
+
+    private fun result(what: Known, color: Int, byResult: Boolean) = look.row().apply {
+        minimumHeight = epx(44)
+        setPadding(epx(12), epx(6), epx(12), epx(6))
+        background = look.pressed()
+        addView(look.icon(ICONS.getValue(what.page), color), LinearLayout.LayoutParams(epx(16), epx(16)))
+        addView(look.text().apply { text = what.title }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = epx(12) })
+        setOnClickListener {
+            go(what.page)
+            this@SettingsActivity.byResult = byResult
+            scrollTo(what.view)
+        }
+    }
+
+    /** The page is moved until this is near its top. */
+    private fun scrollTo(what: View) {
+        if (what === pages[page]) return
+        var scroll = what.parent
+        while (scroll != null && scroll !is ScrollView) scroll = scroll.parent
+        (scroll as? ScrollView)?.run {
+            post {
+                val place = Rect(0, 0, what.width, what.height)
+                offsetDescendantRectToMyCoords(what, place)
+                scrollTo(0, (place.top - epx(12)).coerceAtLeast(0))
+            }
+        }
+    }
+
+    // The launcher shortcut has its own task. Only the gear opens Settings on top of Windows.
+    private fun canPin() = !isTaskRoot && intent.getBooleanExtra(FROM_WINDOWS, false) &&
+        session.state == Session.State.Running && !isInMultiWindowMode &&
+        !getSystemService(DevicePolicyManager::class.java).isLockTaskPermitted(packageName)
+
+    private fun showPinning() {
+        val mode = getSystemService(ActivityManager::class.java).lockTaskModeState
+        val pinned = mode == ActivityManager.LOCK_TASK_MODE_PINNED
+        // Unpin stays available even if Windows shuts down. Never offer to leave a managed kiosk.
+        val visible = pinned || mode == ActivityManager.LOCK_TASK_MODE_NONE && canPin()
+        pin.showIf(visible)
+        pinHint.showIf(visible)
+        pin.setText(if (pinned) R.string.unpin_screen else R.string.pin_screen)
+        pinHint.setText(if (pinned) R.string.pinned_hint else R.string.pin_hint)
+        pin.setOnClickListener { changePinning(mode) }
+    }
+
+    private fun changePinning(mode: Int) {
+        // Never do the reverse of what the button said if Android changed state in the meantime.
+        if (mode != getSystemService(ActivityManager::class.java).lockTaskModeState) return showPinning()
+        try {
+            when (mode) {
+                ActivityManager.LOCK_TASK_MODE_PINNED -> stopLockTask()
+                ActivityManager.LOCK_TASK_MODE_NONE -> if (canPin()) startLockTask() else return showPinning()
+                else -> return
+            }
+            // Android pins the task, not this page. The system prompt does not necessarily take
+            // focus or return a result. Go back to Windows and read the actual state next time.
+            finish()
+        } catch (_: RuntimeException) {
+            Toast.makeText(this, R.string.pinning_unavailable, Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun systemPage(): View {
         systemBusy = Bar(this, look)
         systemState = look.text()
+        restart = look.button(R.string.restart) { askPower(restart = true) }
         power = look.button()
         refreshValue = look.text(13f, look.soft)
+        resolutionValue = look.text(13f, look.soft)
         aotSummary = look.text(13f, look.soft)
         aotButton = look.button(R.string.aot_precompile) { askRebuildAot() }
         return page(Page.SYSTEM, systemBusy) {
             heading(R.string.channel, first = true)
             addView(systemState, look.full(12))
-            addView(power, look.own(14))
+            addView(look.pair(restart, power, alone = Gravity.START), look.full(14))
+            know(R.string.restart, restart)
+            heading(R.string.network_default)
+            networkStatus = look.text()
+            addView(networkStatus, look.full(12))
+            command(R.string.network_manage, 12) { openNetwork() }
             graphics = look.column().apply {
                 heading(R.string.settings_graphics)
                 toggle(R.string.gpu, R.string.gpu_about, session.windows.gpu) { session.windows.gpu = it }
                 toggle(R.string.gpu_all_apps, R.string.gpu_all_apps_about, session.windows.gpuAllApps) { session.windows.gpuAllApps = it }
-                addView(look.text().apply { setText(R.string.refresh_rate) }, look.full(16))
+                addView(look.text().apply {
+                    setText(R.string.refresh_rate)
+                    know(R.string.refresh_rate, this)
+                }, look.full(16))
                 addView(refreshValue, look.full(4))
                 addView(look.button(R.string.refresh_rate_change) { showRefreshRatePicker() }, look.own(10))
                 toggle(R.string.show_fps, R.string.show_fps_about, session.windows.showFps) { session.windows.showFps = it }
             }
             addView(graphics)
+            heading(R.string.settings_display)
+            addView(resolutionValue, look.full(8))
+            toggle(R.string.native_resolution, R.string.native_resolution_about, session.windows.nativeResolution) { on ->
+                if (session.windows.nativeResolution != on) {
+                    session.windows.nativeResolution = on
+                    updateResolutionLabel()
+                    askRestartForDisplay()
+                }
+            }
+            toggle(R.string.extend_cutout, R.string.extend_cutout_about, session.windows.extendIntoCutout) { on ->
+                if (session.windows.extendIntoCutout != on) {
+                    session.windows.extendIntoCutout = on
+                    updateResolutionLabel()
+                    askRestartForDisplay()
+                }
+            }
             heading(R.string.settings_performance)
             toggle(R.string.aot_auto_compile, R.string.aot_auto_compile_about, session.windows.autoCompileAot) { session.windows.autoCompileAot = it }
-            addView(look.text().apply { setText(R.string.aot_precompile) }, look.full(16))
+            addView(look.text().apply {
+                setText(R.string.aot_precompile)
+                know(R.string.aot_precompile, this)
+            }, look.full(16))
             addView(aotSummary, look.full(4))
             addView(aotButton, look.own(10))
             toggle(R.string.verbose_log, R.string.verbose_log_about, session.windows.verboseLog) { session.windows.verboseLog = it }
+            if (Motor.exists(this@SettingsActivity)) {
+                heading(R.string.settings_vibration)
+                toggle(R.string.guest_vibration, R.string.guest_vibration_about, session.windows.guestVibration, session::setGuestVibration)
+            }
+            heading(R.string.sensors)
+            toggle(R.string.share_sensors, R.string.share_sensors_about, session.windows.shareSensors) { on ->
+                session.windows.shareSensors = on
+                if (!on) session.sensors.end()
+            }
+            heading(R.string.settings_arch)
+            addArchitectureInfo(this)
         }
+    }
+
+    private fun addArchitectureInfo(parent: LinearLayout) {
+        val uname = runCatching { Os.uname() }.getOrNull()
+        val machine = uname?.machine ?: System.getProperty("os.arch").orEmpty()
+        val kernel = uname?.release?.substringBefore('-') ?: System.getProperty("os.version").orEmpty()
+        val soc = if (Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL.isNotBlank() && Build.SOC_MODEL != Build.UNKNOWN) {
+            Build.SOC_MODEL
+        } else {
+            Build.HARDWARE
+        }
+        val cores = Runtime.getRuntime().availableProcessors()
+        val abi64 = Build.SUPPORTED_64_BIT_ABIS.joinToString(", ")
+        val abi32 = Build.SUPPORTED_32_BIT_ABIS.joinToString(", ")
+
+        val cpuSummary = listOf(soc, machine, getString(R.string.arch_cores, cores)).filter { it.isNotBlank() }.joinToString(" · ")
+        val osSummary = if (kernel.isNotBlank()) {
+            "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · Linux $kernel"
+        } else {
+            "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
+        }
+        val abi64Summary = abi64.ifBlank { getString(R.string.arch_none) }
+        val abi32Summary = abi32.ifBlank { getString(R.string.arch_none_64_only) }
+
+        for ((label, value) in listOf(
+            R.string.arch_cpu_label to cpuSummary,
+            R.string.arch_os_label to osSummary,
+            R.string.arch_abi64_label to abi64Summary,
+            R.string.arch_abi32_label to abi32Summary,
+            R.string.arch_wow32_label to getString(R.string.arch_wow32_value),
+        )) {
+            parent.addView(look.text(13f, look.soft).apply { text = line(label, value) }, look.full(6))
+        }
+        val note = if (abi32.isBlank()) {
+            getString(R.string.arch_wow32_note_64only)
+        } else {
+            getString(R.string.arch_wow32_note_dual, abi32)
+        }
+        parent.addView(look.text(13f, look.soft).apply { text = note }, look.full(10))
+    }
+
+    private fun showNetwork() {
+        val n = network ?: return
+        if (n.current != null && n.kind == "none") return
+        val transport = getString(when (n.kind) {
+            "wifi" -> R.string.network_wifi
+            "cell" -> R.string.network_cell
+            "eth" -> R.string.network_eth
+            "other" -> R.string.network_other
+            else -> R.string.network_none
+        })
+        val details = buildList {
+            add(transport)
+            if (n.vpn) add("VPN")
+            if (n.metered) add(getString(R.string.network_metered))
+            if (n.privateDns) add(getString(R.string.network_private_dns))
+        }.joinToString(" · ")
+        val status = when {
+            n.blocked -> R.string.network_blocked
+            n.portal -> R.string.network_sign_in
+            n.validated -> R.string.network_online
+            else -> R.string.network_unknown
+        }
+        networkStatus.text = if (n.current == null) details else "$details\n" + getString(status)
+    }
+
+    private fun openNetwork() {
+        if (settingsBarred()) return
+        for (action in listOf(Settings.Panel.ACTION_INTERNET_CONNECTIVITY, Settings.Panel.ACTION_WIFI, Settings.ACTION_WIFI_SETTINGS)) {
+            try {
+                startActivity(Intent(action))
+                return
+            } catch (_: ActivityNotFoundException) {
+                continue
+            } catch (_: SecurityException) {
+                continue
+            }
+        }
+        Toast.makeText(this, R.string.network_unavailable, Toast.LENGTH_LONG).show()
+    }
+
+    // ── Android apps ────────────────────────────────────────────────────────
+
+    private fun appsPage(): View {
+        val all = session.androidApps
+        appsBusy = Bar(this, look)
+        appsState = look.text(13f, look.soft)
+        appsAgain = look.button(R.string.retry) { all.sync() }
+        appsCount = look.text(13f, look.soft)
+        appRows = AppRows(this, look) { app ->
+            val toggle = Toggle(context, look, app.name, all.has(app)) { yes ->
+                if (yes != all.has(app)) all.choose(listOf(app), yes)
+                showAppsCount()
+            }
+            appToggles[app.key] = toggle
+            toggle.minimumWidth = epx(88) // so they stand below each other, whether on or off
+            addView(toggle, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            setOnClickListener { toggle.toggle() }
+        }
+        return page(Page.APPS, appsBusy) {
+            heading(R.string.android_apps_in_windows, first = true)
+            toggle(R.string.android_apps_on, R.string.android_apps_on_about, all.on) { yes ->
+                all.on = yes
+                showAppsState(all.state)
+                if (yes) loadApps()
+            }
+            addView(appsState, look.full(12))
+            addView(appsAgain, look.own(10))
+            heading(R.string.android_home)
+            addView(look.text().apply {
+                setText(R.string.android_home_on)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                know(R.string.android_home_on, this, R.string.android_home_about)
+            }, look.full(12))
+            appsHome = Toggle(context, look, getString(R.string.android_home_on), Home.held(context), ::askHome)
+            addView(appsHome, look.own(2))
+            addView(look.text(13f, look.soft).apply { setText(R.string.android_home_about) }, look.full(4))
+            pin = look.button()
+            pinHint = look.text(13f, look.soft)
+            know(R.string.pin_screen, pin, R.string.pin_hint)
+            addView(pin, look.own(14))
+            addView(pinHint, look.full(6))
+            appsHow = look.column().apply {
+                heading(R.string.android_apps_look)
+                toggle(R.string.android_apps_colours, R.string.android_apps_colours_about, all.ownColours) { if (it != all.ownColours) all.ownColours = it }
+                heading(R.string.android_apps_choose)
+                toggle(R.string.android_apps_new, R.string.android_apps_new_about, all.addNew) { all.addNew = it }
+                lateinit var find: FindBox
+                find = FindBox(context, look, R.string.android_apps_find, {
+                    appRows.words = it
+                    showAppsCount()
+                    // What is found has to be in sight, above the keyboard too; a short list alone would leave the page where it is.
+                    appRows.minimumHeight = if (it.isEmpty()) 0 else pages.getValue(Page.APPS).height
+                    if (it.isNotEmpty()) scrollTo(find)
+                }, {})
+                addView(find, look.full(20))
+                addView(look.row().apply {
+                    addView(appsCount, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                    addView(look.link(R.string.android_apps_all) { chooseShown(true) }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+                    addView(look.link(R.string.android_apps_none) { chooseShown(false) }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = epx(20) })
+                }, look.full(8))
+                addView(appRows, look.full(4))
+            }
+            addView(appsHow)
+        }
+    }
+
+    /** All that are in the list below: with something in the box above it those that were found. */
+    private fun chooseShown(yes: Boolean) {
+        val some = appRows.shown
+        session.androidApps.choose(some, yes)
+        some.forEach { appToggles[it.key]?.isChecked = yes }
+        showAppsCount()
+    }
+
+    /** Reading their names takes a second when there are many. */
+    private fun loadApps() {
+        val home = Home.held(this)
+        if (appsHome.isChecked != home) appsHome.isChecked = home // it can be changed in Android's settings too
+        thread {
+            val now = session.androidApps.phoneApps()
+            main.post { if (!isDestroyed) showApps(now) }
+        }
+    }
+
+    private fun showApps(now: List<AndroidApps.PhoneApp>) {
+        // Again only when there are others, or the place in the list would be lost.
+        if (now.map { it.key + it.name } != apps.map { it.key + it.name }) {
+            apps = now
+            appToggles.clear()
+            appRows.show(now)
+        }
+        showAppsCount()
+    }
+
+    private fun showAppsCount() {
+        val shown = appRows.shown
+        appsCount.text = getString(R.string.android_apps_count, shown.count(session.androidApps::has), shown.size)
+    }
+
+    private fun showAppsState(s: AndroidApps.State) {
+        val on = session.androidApps.on
+        appsHow.showIf(on)
+        appsBusy.showIf(s is AndroidApps.State.Working)
+        appsBusy.done = (s as? AndroidApps.State.Working)?.done
+        appsAgain.showIf(s is AndroidApps.State.Failed)
+        val says = when (s) {
+            is AndroidApps.State.Working -> getString(R.string.android_apps_working)
+            is AndroidApps.State.Failed -> s.why
+            AndroidApps.State.Later -> getString(R.string.android_apps_later)
+            AndroidApps.State.Fresh -> if (on) getString(R.string.android_apps_fresh) else ""
+        }
+        appsState.text = says
+        appsState.showIf(says.isNotEmpty())
+        tell(Page.APPS, if (on || s !is AndroidApps.State.Fresh) says else getString(R.string.android_apps_hint), news = s is AndroidApps.State.Failed)
+    }
+
+    /** Android asks as well. Only if the user says yes there too is it so. */
+    private fun askHome(yes: Boolean) {
+        if (yes == Home.held(this)) return
+        Home.offer(this, yes)
+        if (!yes) return
+        try {
+            startActivityForResult(Home.question(this) ?: Intent(Settings.ACTION_HOME_SETTINGS), HOME)
+        } catch (_: ActivityNotFoundException) {
+            homeAnswered()
+        }
+    }
+
+    private fun homeAnswered() {
+        val held = Home.held(this)
+        if (!held) Home.offer(this, false)
+        appsHome.isChecked = held
     }
 
     private fun filesPage(): View {
@@ -326,7 +813,7 @@ class SettingsActivity : Activity() {
                 }
             }
         }
-        portalToggle = Toggle(this, look, R.string.portal_title, portal.running) { on ->
+        portalToggle = Toggle(this, look, getString(R.string.portal_title), portal.running) { on ->
             if (portalSyncing) return@Toggle
             if (on) {
                 if (!portal.start()) {
@@ -340,16 +827,21 @@ class SettingsActivity : Activity() {
         return page(Page.FILES) {
             heading(R.string.files_title, first = true)
             addView(look.text(13f, look.soft).apply { setText(R.string.files_settings_subtitle) }, look.full(10))
-            addView(look.button(R.string.files_title) { startActivity(Intent(this@SettingsActivity, FilesActivity::class.java)) }, look.own(12))
+            command(R.string.files_title, 12) { open(FilesActivity::class.java) }
 
             heading(R.string.installer_title)
             addView(look.text(13f, look.soft).apply { setText(R.string.installer_settings_subtitle) }, look.full(10))
-            addView(look.button(R.string.installer_title) { startActivity(Intent(this@SettingsActivity, InstallActivity::class.java)) }, look.own(12))
+            command(R.string.installer_title, 12) { open(InstallActivity::class.java) }
 
             heading(R.string.portal_title)
             addView(portalToggle, look.own(8))
             addView(portalStatus, look.full(6))
         }
+    }
+
+    private fun open(page: Class<out Activity>) {
+        startActivity(Intent(this, page))
+        atOnce()
     }
 
     private fun showPortalState() {
@@ -370,7 +862,7 @@ class SettingsActivity : Activity() {
     }
 
     private fun supportedRefreshRates(): List<Int> {
-        val d = display ?: return listOf(60)
+        val d = Bars.display(this) ?: return listOf(60)
         val cur = d.mode ?: return listOf(60)
         val sameSize = d.supportedModes.filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }.ifEmpty { listOf(cur) }
         return sameSize.map { kotlin.math.round(it.refreshRate).toInt().coerceIn(30, 240) }.distinct().sorted()
@@ -381,7 +873,8 @@ class SettingsActivity : Activity() {
         val maxHz = rates.maxOrNull() ?: 60
         session.displayMaxRefreshRate = maxHz
         val chosen = session.windows.refreshRate
-        refreshValue.text = if (chosen <= 0) getString(R.string.refresh_rate_auto_value, maxHz) else getString(R.string.refresh_rate_hz, chosen)
+        val rate = if (chosen <= 0) getString(R.string.refresh_rate_auto_value, maxHz) else getString(R.string.refresh_rate_hz, chosen)
+        refreshValue.text = "$rate\n${getString(R.string.gpu_about)}" // the kernel is told when it starts (Windows.startKernel)
     }
 
     private fun showRefreshRatePicker() {
@@ -401,6 +894,20 @@ class SettingsActivity : Activity() {
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
+    }
+
+    private fun updateResolutionLabel() {
+        val (w, h) = session.targetResolution()
+        resolutionValue.text = if (session.windows.nativeResolution) {
+            getString(R.string.display_resolution_native, w, h)
+        } else {
+            getString(R.string.display_resolution_default, w, h)
+        }
+    }
+
+    private fun askRestartForDisplay() {
+        val same = session.targetResolution() == session.sessionWidth to session.sessionHeight
+        if (session.state == Session.State.Running && !session.settingUp && !same) askPower(restart = true, why = getString(R.string.display_restart_message))
     }
 
     private fun updateAotSummary() {
@@ -509,7 +1016,9 @@ class SettingsActivity : Activity() {
         systemState.text = says
         systemBusy.showIf(s == Session.State.Starting || s == Session.State.Closing || s is Session.State.Unpacking)
         tell(Page.SYSTEM, says)
+        showPinning()
         val off = s == Session.State.Off || s == Session.State.Limited || s is Session.State.Failed || s is Session.State.Choose
+        restart.showIf(s == Session.State.Running && !session.settingUp)
         power.showIf(s == Session.State.Running || off && !w.lacksPack())
         if (off) {
             power.setText(R.string.turn_on)
@@ -520,10 +1029,11 @@ class SettingsActivity : Activity() {
             }
         } else {
             power.setText(R.string.turn_off)
-            power.setOnClickListener { askTurnOff() }
+            power.setOnClickListener { askPower(restart = false) }
         }
         graphics.showIf(w.gpuDriver())
         updateRefreshLabel()
+        updateResolutionLabel()
         updateAotSummary()
         showImage(s)
     }
@@ -666,9 +1176,20 @@ class SettingsActivity : Activity() {
     /** What it means to stop Windows now. */
     private fun warning() = getString(if (session.settingUp) R.string.image_ask_setting_up else R.string.image_ask_running)
 
-    private fun askTurnOff() = Ask(
-        this, getString(R.string.turn_off_title), getString(if (session.settingUp) R.string.image_ask_setting_up else R.string.settings_turn_off_confirm), R.string.turn_off,
-    ) { session.turnOff() }.show()
+    private fun askPower(restart: Boolean, why: String? = null) {
+        val current = session.link ?: return
+        val message = when {
+            restart -> R.string.restart_confirm
+            session.settingUp -> R.string.image_ask_setting_up
+            else -> R.string.settings_turn_off_confirm
+        }
+        Ask(
+            this, getString(if (restart) R.string.restart_title else R.string.turn_off_title),
+            listOfNotNull(why, getString(message)).joinToString("\n\n"), if (restart) R.string.restart else R.string.turn_off,
+        ) {
+            if (session.confirmPower(current, restart)) openWindows()
+        }.show()
+    }
 
     private fun askDownload() {
         val w = session.windows
@@ -693,6 +1214,7 @@ class SettingsActivity : Activity() {
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
+        if (code == HOME) return homeAnswered()
         val pack = (if (code == PACK) data?.data else null) ?: return
         session.check(pack, wrong = { why ->
             if (!isFinishing && !isDestroyed) Ask(this, getString(R.string.pick), why, no = null).show()
@@ -834,17 +1356,47 @@ class SettingsActivity : Activity() {
     }
 
     companion object {
-        /** Extra: which page to open; [LOGS] or none. */
+        /** Extra: which page to open; [LOGS], [SEARCH] or none. */
         const val PAGE = "page"
         const val LOGS = "logs"
+
+        /** The list of pages, ready to search. */
+        const val SEARCH = "search"
 
         /** Extra: opened over Windows, which is seen again after it, and not from the launcher. */
         const val FROM_WINDOWS = "from_windows"
 
+        /** The pages of the list, and their pictures. */
+        private val ICONS = linkedMapOf(
+            Page.SYSTEM to R.drawable.ic_system, Page.APPS to R.drawable.ic_apps, Page.FILES to R.drawable.ic_files, Page.IMAGE to R.drawable.ic_image,
+            Page.UPDATE to R.drawable.ic_update, Page.LOGS to R.drawable.ic_log,
+        )
+
+        /** So many places are offered while one writes; Enter shows all. */
+        private const val SUGGESTIONS = 5
+
         /** So many lines of what is new are shown at first. */
         private const val NOTES = 5
 
-        /** The number of the question for a file. */
+        /** The numbers of the questions for a file, and whether Windows is to be the home screen. */
         private const val PACK = 1
+        private const val HOME = 2
     }
 }
+
+/**
+ * Whether Android opens none of its settings now, as the app is pinned; the user is told then. startActivity does not say so: the page
+ * closes itself at once, and a panel, which has a task of its own, does not come at all.
+ */
+internal fun Activity.settingsBarred(): Boolean {
+    if (getSystemService(ActivityManager::class.java).lockTaskModeState != ActivityManager.LOCK_TASK_MODE_PINNED) return false
+    Toast.makeText(this, R.string.pinned_no_settings, Toast.LENGTH_LONG).show()
+    return true
+}
+
+/**
+ * The page that was just started, or left, comes or goes without Android's movement. Windows and the app's settings are in the same place,
+ * with the same bars around them: those stay as they are, and only the page between them moves.
+ */
+@Suppress("DEPRECATION") // what is new is only for a page as a whole, not for one that is being started
+internal fun Activity.atOnce() = overridePendingTransition(0, 0)

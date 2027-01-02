@@ -280,8 +280,8 @@ NTSYS(NtFlushInstructionCache) {
 NTSYS(NtFlushProcessWriteBuffers) {
     constexpr int kExpedited = 1 << 3, kRegister = 1 << 4;  // MEMBARRIER_CMD_[REGISTER_]PRIVATE_EXPEDITED
     static const bool ready = syscall(__NR_membarrier, kRegister, 0) == 0;
-    if (!ready || syscall(__NR_membarrier, kExpedited, 0) != 0)
-        PN_REFUSED("[vm] a memory barrier in all threads is not supported here: %s", strerror(errno));
+    if ((!ready || syscall(__NR_membarrier, kExpedited, 0) != 0) && !barrier_in_all())
+        PN_REFUSED("[vm] a thread did not pass a memory barrier");
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     return st::SUCCESS;
 }

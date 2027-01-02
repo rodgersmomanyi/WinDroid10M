@@ -32,6 +32,9 @@ void aot_invalidate_range(u64 start, u64 size);
 // Lock-free O(log N) lookup of a pre-compiled ARM64 block in mmap'd .aot caches.
 bool aot_lookup_block(u64 location, Dynarmic::A32::AotBlockView& out);
 
+// Whether the code of a block that aot_lookup_block() found has changed since.
+bool aot_code_changed(u32 pc, u32 size);
+
 // Queues newly JIT-compiled blocks for background merge & persistence to <root>.aot/<hash>.aot.
 void aot_submit_blocks(std::vector<Dynarmic::A32::AotBlock>&& blocks);
 

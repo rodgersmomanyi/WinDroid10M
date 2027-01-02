@@ -12,6 +12,7 @@ WinDroid as a whole is under the [GNU GPL, version 3](LICENSE). These parts come
 | `…/externals/mcl`, `…/externals/oaknut` | [mcl](https://github.com/merryhime/mcl), [oaknut](https://github.com/merryhime/oaknut) by merryhime | [MIT](licenses/MIT-merryhime.txt) |
 | `…/externals/robin-map` | [robin-map](https://github.com/Tessil/robin-map) by Thibaut Goetghebuer-Planchon | MIT, in its headers |
 | `crates/w10m-pack/zlib` | the compressor of [zlib](https://zlib.net) by Jean-loup Gailly and Mark Adler | zlib ([text](crates/w10m-pack/zlib/LICENSE)) |
+| `kernel/driver/aac/third_party/faad2` | [FAAD2](https://github.com/knik0/faad2) 2.11.4 AAC decoder library used by `pntaac.dll` (`driver/aac`, which stands in the place of Microsoft's class for the AAC ReMuxer, see [note 09, section 17](docs/research/09-camera.md)). Changed: our own `config.h` (`FIXED_POINT=1`, `NDEBUG=1`); `libfaad/fixed.h`, lines 68 and 159, so that ARM builds for Windows use the portable C; `libfaad/ps_dec.c`, line 1148, no division by 0. `drm_dec.c` is left out | GPL-2.0-or-later ([COPYING](kernel/driver/aac/third_party/faad2/COPYING)) |
 
 The Rust crates that `cargo` downloads while building are listed in each `crates/*/Cargo.lock`; `cargo metadata` shows their licences,
 which are MIT, Apache-2.0, BSD, Zlib, 0BSD or Unicode-3.0. Among them is [liblzma](https://tukaani.org/xz/) (0BSD).

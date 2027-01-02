@@ -6,10 +6,13 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstring>
 #include <numeric>
 
+#include "../log.hpp"
 #include "../nt.hpp"
+#include "../phone.hpp"
 
 namespace pn {
 namespace {
@@ -58,6 +61,13 @@ int scope_of(const in6_addr& a) {
     if (b[0] == 0xFF) return b[1] & 15;
     if (IN6_IS_ADDR_LINKLOCAL(&a) || IN6_IS_ADDR_LOOPBACK(&a)) return kLink;
     return IN6_IS_ADDR_SITELOCAL(&a) ? kSite : kGlobal;
+}
+
+// 2000::/3, what IPv6 has for the internet. Not in it: a network's own addresses, and 64:ff9b::/96, IPv4 by way of the operator.
+bool on_the_internet(const in6_addr& a) { return (a.s6_addr[0] & 0xE0) == 0x20; }
+
+bool v6_is_silent() {
+    return win32k::session_has(win32k::SLOT_PHONE) && phone().v6_silent == phone().network + 1;
 }
 
 struct Candidate {
@@ -109,12 +119,22 @@ bool better(const Candidate& a, const Candidate& b) {
 std::vector<unsigned> address_order(const std::vector<sockaddr_storage>& list) {
     std::vector<Candidate> c;
     for (auto& a : list) c.push_back(candidate(a));
+    if (v6_is_silent())  // rule 1 again: "known to be unreachable"
+        for (Candidate& one : c) one.reachable &= !on_the_internet(one.to);
     std::vector<unsigned> order(list.size());
     std::iota(order.begin(), order.end(), 0u);
     // Rule 9 does not compare everything with everything, so "better" is no strict order for std::sort; the lists are short.
     for (size_t i = 1; i < order.size(); ++i)
         for (size_t j = i; j > 0 && better(c[order[j]], c[order[j - 1]]); --j) std::swap(order[j], order[j - 1]);
     return order;
+}
+
+void connection_ended(const sockaddr_storage& to, int error) {
+    if (to.ss_family != AF_INET6 || !on_the_internet(reinterpret_cast<const sockaddr_in6&>(to).sin6_addr)) return;
+    if (error && error != ETIMEDOUT && error != EHOSTUNREACH) return;
+    if (!win32k::session_has(win32k::SLOT_PHONE) || v6_is_silent() == (error != 0)) return;
+    phone().v6_silent = error ? phone().network + 1 : 0;
+    PN_INFO("[net] IPv6 %s", error ? "gives no answer in this network: IPv4 first" : "answers again");
 }
 
 }  // namespace pn

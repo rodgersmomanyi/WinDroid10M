@@ -58,10 +58,24 @@ static void name(u16* out, char kind, u32 pid, u32 i) {
     *out = 0;
 }
 
-// Makes, uses and drops all kinds of things that other processes see.
+static void check(const char* what, int ok, u32 got) {
+    if (ok) return;
+    if (++g_failed <= 10) say("FAILED %s: %x\n", what, got);
+}
+
+static void given_back(const char* what, HANDLE mutex) {
+    u32 w = WaitForSingleObject(mutex, 3000);
+    check(what, w == 0 || w == 0x80 /* WAIT_ABANDONED */, w);
+}
+
+// Makes, uses and drops all kinds of things that other processes see. Has a mutex of its own until something ends it.
 static u32 busy(void* what) {
     u32 pid = GetCurrentProcessId(), me = (u32)(u64)what, value = 0;
     HANDLE key = 0;
+    u16 mine[40];
+    name(mine, 'h', pid, me);
+    HANDLE mutex = CreateMutexW(0, 1, mine);
+    if (GetLastError() == 183) given_back("the mutex of a thread that was ended", mutex);  // ERROR_ALREADY_EXISTS: the one before had it
     ++g_begun;
     RegCreateKeyExW((HANDLE)(u64)0x80000001, L"Software\\ends", 0, 0, 1 /* volatile */, 0xF003F, 0, &key, 0);
     for (u32 i = 0;; ++i) {
@@ -100,9 +114,21 @@ static int run(const u16* how, STARTED* p) {
     return 0;
 }
 
-static void check(const char* what, int ok, u32 got) {
-    if (ok) return;
-    if (++g_failed <= 10) say("FAILED %s: %x\n", what, got);
+// The mutexes that the two threads of a busy process have.
+static void find_mutexes(u32 pid, HANDLE* two) {
+    u16 n[40];
+    for (u32 k = 0; k < 2; ++k) {
+        name(n, 'h', pid, k);
+        for (u32 end = GetTickCount() + 10000; !(two[k] = OpenMutexW(0x100001, 0, n)) && (i32)(end - GetTickCount()) > 0;) Sleep(1);
+        check("a busy process has its mutexes", two[k] != 0, k);
+    }
+}
+static void mutexes_back(HANDLE* two) {
+    for (u32 k = 0; k < 2; ++k) {
+        if (!two[k]) continue;
+        given_back(k ? "the mutex of another thread" : "the mutex of the main thread", two[k]);
+        CloseHandle(two[k]);
+    }
 }
 
 static int has(const u16* text, const char* word) {
@@ -126,7 +152,9 @@ static void end_processes(u32 rounds) {
     u32 worst = 0;
     for (u32 i = 0; i < rounds; ++i) {
         STARTED p;
+        HANDLE mutexes[2] = {0};
         if (!run(L"busy", &p)) { ++g_failed; return; }
+        if (i & 1) find_mutexes(p.pid, mutexes);  // the others may be ended while they start
         Sleep(30 + any(120));
         u32 code = 0, t = GetTickCount();
         check("TerminateProcess", TerminateProcess(p.process, 0x1000 + i), GetLastError());
@@ -137,6 +165,7 @@ static void end_processes(u32 rounds) {
         GetExitCodeProcess(p.process, &code);
         check("its exit code", code == 0x1000 + i, code);
         check("ending it again", !TerminateProcess(p.process, 1) && GetLastError() == 5, GetLastError());
+        mutexes_back(mutexes);
         for (u32 k = 0; k < 32; ++k) {  // what it had is gone with it
             u16 n[40];
             name(n, 'm', p.pid, k / 16 * 256 + k % 16);
@@ -205,19 +234,24 @@ static void end_jobs(u32 rounds) {
     say("jobs: done\n");
 }
 
+static void keep_one(STARTED* p, HANDLE* mutexes) {
+    if (!run(L"busy", p)) ExitProcess(1);
+    find_mutexes(p->pid, mutexes);
+    say("busy %d\n", p->pid / 8);  // its Linux process
+}
 static void keep(u32 seconds) {
     STARTED p[4];
+    HANDLE mutexes[4][2];
     u32 ended = 0;
-    for (int k = 0; k < 4; ++k)
-        if (run(L"busy", &p[k])) say("busy %d\n", p[k].pid / 8);  // its Linux process
+    for (int k = 0; k < 4; ++k) keep_one(&p[k], mutexes[k]);
     for (u32 end = GetTickCount() + seconds * 1000; (i32)(end - GetTickCount()) > 0; Sleep(5))
         for (int k = 0; k < 4; ++k)
             if (WaitForSingleObject(p[k].process, 0) == 0) {
                 ++ended;
+                mutexes_back(mutexes[k]);
                 CloseHandle(p[k].process);
                 CloseHandle(p[k].thread);
-                if (!run(L"busy", &p[k])) ExitProcess(1);
-                say("busy %d\n", p[k].pid / 8);
+                keep_one(&p[k], mutexes[k]);
             }
     for (int k = 0; k < 4; ++k) TerminateProcess(p[k].process, 0);
     say("%d were killed\n", ended);
@@ -232,7 +266,7 @@ void start(void) {
     }
     if (has(line, " keep")) {
         keep(number(line, 10));
-        ExitProcess(0);
+        ExitProcess(g_failed ? 1 : 0);
     }
     u32 rounds = number(line, 20);
     int all = !has(line, " threads") && !has(line, " jobs") && !has(line, " processes");

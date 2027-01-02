@@ -40,7 +40,7 @@ crates/w10m-image/target/release/w10m-image build --profile crates/w10m-image/pr
 微软随应用带来的许可证文件原样保留，与 `Programs\CommonFiles\Xaps` 里的原件相同。core 和 full 都通过【实测】。
 两个旧格式的 hive（`settings.dat`、`BCD-Template`）工具读不了，`verify` 会列出它们。
 
-**我们自己的文件**：不来自微软的文件写在 profile 的 `[[ours]]` 里，现在有 23 个，另外 48 个是我们的应用的（`own-apps.toml`）。0.7.5 有 22 个：没有 32 位的 `pntd3d.dll`。0.7 有 21 个：没有 32 位的 `pntcamera.dll`。0.6 只有 18 个：没有 `pntcamera.dll`、`pntspeaker.dll` 和 `setup.exe`。
+**我们自己的文件**：不来自微软的文件写在 profile 的 `[[ours]]` 里，现在有 26 个，另外 48 个是我们的应用的（`own-apps.toml`）。0.7.5 有 22 个：没有 32 位的 `pntd3d.dll`。0.7 有 21 个：没有 32 位的 `pntcamera.dll`。0.6 只有 18 个：没有 `pntcamera.dll`、`pntspeaker.dll` 和 `setup.exe`。
 
 | 文件 | 用途 | 构建前先运行 |
 |---|---|---|
@@ -60,7 +60,7 @@ crates/w10m-image/target/release/w10m-image build --profile crates/w10m-image/pr
 - 发布前要看 `verify` 的最后一行 `consent`（2026-12-27）。它只看盘本身，不看 profile，因此镜像里多出来的东西也看得到：名字以 `W10M.` 开头的应用包（来自盘上所有 `AppxManifest.xml`）、
   开发者模式或旁加载是否打开（`AppModelUnlock` 和两处策略键）、哪些扩展名默认由我们的应用打开。它只报告，只有一种情况会失败：镜像自己带有开发者模式或旁加载的值（0 也算，它表示用户关掉了），或带有 setup.exe 的记号 `W10MApps\DeveloperMode`。不带这一块的镜像必须是：
   `consent      own apps: none; developer mode: off; default apps of ours: none`，后面跟着 Wi-Fi 的状态。带应用和不带应用的旁路构建（core）都试过【实测】。现在的 profile 应当得到：六个应用（Browser、Calculator、Camera、Clock、Notes、Photos）、`developer mode: off in the image, switched on by setup.exe for our apps`（盘上有我们的应用，`setup.exe` 里也有这个值的名字，才这样写）、`.bmp .gif .htm .html .jpeg .jpg .png http https .txt .csv`，最后是 `Wi-Fi: off`。
-- Wi-Fi 也是单独的一块，`wifi.toml`（2026-12-27），0.7 里没有，和加入网络的功能一起放进 0.8：内核和 `pntwifi.dll` 必须都带加入网络的补丁；少一个，Wi-Fi 页就会要一个没有去处的密码。加进来的办法是在 `includes` 里写上 `"wifi.toml"`，不必改别的：
+- Wi-Fi 也是单独的一块，`wifi.toml`（2026-12-27），镜像里没有：从 2026-12-29 起由 App 带来 `pntwifi.dll`、由内核打开服务（10-wifi.md 第 2 节），不需要新的镜像。镜像里有它时：内核和 `pntwifi.dll` 必须都带加入网络的补丁；少一个，Wi-Fi 页就会要一个没有去处的密码。加进来的办法是在 `includes` 里写上 `"wifi.toml"`，不必改别的：
   `start = "package"` 让 WlanSvc 按微软包里的值启动，不管 `full.toml` 里“禁用”的规则。两种都构建过【实测】；`verify` 的最后一行写 `Wi-Fi: on`、`off`，或 `INCOMPLETE`（WlanSvc 和 pntwifi 只有一个能启动，这时内核不给适配器）。
 - 声音只需要一个文件，`pntspeaker.dll`（2026-12-27），和带声音的内核一起用；三个声音服务在 profile 里仍是“按需”，内核看到这个文件、应用也装好以后自己启动它们。服务 W10MApps 的 `ChecksApps` 和 `setup.exe` 1.3.0 也是一对，缺一个内核就不会写 `POCKETNT.APPS`。
 - 开发者模式的开关在更新后保持用户的选择（2026-12-27）【实测，在开发机上，0.6.1 的注册表和一份真实的日志】：0.7 的镜像不带这个值，由 `setup.exe` 1.3.2 在 Windows 自己的部分装完后写一次 1，并记下 `W10MApps\DeveloperMode` = 1；原因见 06-provisioning.md 第 5 节。用户没有动过、由旧的试验镜像带来的 1 在更新时随旧镜像一起去掉（关掉又打开过的也一样），再由 `setup.exe` 写上（用删掉这个值的办法测过，没有在更新后的盘上测）；从 0.6.1 更新时，日志里的 0 或 1 都不变；在“设置”里关掉以后（`SetIsDeveloperModeEnabled` 写 0，不删除），日志里的 0 在以后的更新中都留下，
@@ -310,8 +310,8 @@ SAM 的内容由微软的 DLL 生成，不是手写：
 |---|---|
 | 自动启动 | 24：RpcSs、RpcEptMapper、DcomLaunch、Power、Dnscache、nsi、SystemEventsBroker、AccountProvSvc、ProfSvc、UserManager、StorageSvc、LaunchAppSvc、BrokerInfrastructure、CoreMessagingRegistrar、TaskSchedulerSvc、pacmanservice、execmanservice、InputService、CryptSvc、FontCache、BFE、MpsSvc、PhoneSvc、powernotif（内核回答电池的询问，状态栏需要它） |
 | 驱动改为按需 | 55 |
-| 其它服务改为按需 | Schedule、SamSs、音频 3 个、Dhcp、NlaSvc、DusmSvc、JITCache、CDPSvc、WLID2MSA |
-| 禁用 | 电话与无线（不含 PhoneSvc）、蓝牙、遥测与崩溃上报、selfhost 调试、系统更新、文件共享与 IPsec、Hyper-V 客户机服务；MediaDataSvc（ARM32，就绪后删掉该规则）、NetSetupSvc、WSearch。共 51 个（`report.json`） |
+| 其它服务改为按需 | Schedule、SamSs、音频 3 个、Dhcp、NlaSvc、DusmSvc、JITCache、CDPSvc、WLID2MSA、MediaDataSvc |
+| 禁用 | 电话与无线（不含 PhoneSvc）、蓝牙、遥测与崩溃上报、selfhost 调试、系统更新、文件共享与 IPsec、Hyper-V 客户机服务；NetSetupSvc、WSearch。共 48 个（`report.json`） |
 | 不再禁用 | BFE、MpsSvc：登记 AppX 包时部署引擎要写防火墙规则（规则不作用于套接字，见 `06-provisioning.md` 第 8 节）。PhoneSvc：oobe 的许可页无限等待只有它发布的状态（同上，7.1） |
 | 去掉的依赖（nsiproxy、Afd、Tdx、Tcpip） | 17 处：都是由 PocketNT 代替的驱动。nsi 和 BFE 是真正的服务，对它们的依赖保留原样 |
 | `TriggerInfo` | 只留下类型 6（RPC 接口，76 个触发器）；去掉 93 个触发器，分属 54 个服务（类型 7 即 WNF 68 个，还没有试过） |
@@ -332,7 +332,7 @@ SAM 的内容由微软的 DLL 生成，不是手写：
 - **`Winlogon\Shell` = `coreshellhost.exe`，这个文件不在任何包里**；`MPAP_zStartApp_001` 指向的 `microsoft.windows.zstartapp` 清单也没有。真正的 Start 是 ARM64 的 `Programs\Start\starthost.exe` + `startmenu.dll`（见 `03-shell.md`）。
 - **`kernel32.dll`、`advapi32.dll`、`shell32.dll` 等不在 System32**，只在 `System32\forwarders`（17 个，微软的包里仅 ARM64；ARM32 的由我们补上，见第 1 节）。30 个 KnownDLLs 中有 10 个在 System32 没有文件，建立 `\KnownDlls` 时要允许缺失。
 - `Wow64\arm` 的默认值是 `wowarmhw.dll`（确认了 `04-arm32.md` 中的推断）。
-- `MediaDataSvc` 是 ARM32 服务：`WOW64=1`，DLL 只在 SysArm32，目前禁用（第 7 节）。
+- `MediaDataSvc` 是 ARM32 服务：`WOW64=1`，DLL 只在 SysArm32。它的包里是自动启动，这里改为按需（第 7 节）。
 - `HKLM\DRIVERS` 是单独的 hive，PocketNT 没有挂载；用户态是否需要未知。
 
 ## 9. 应用注册与首次启动

@@ -269,7 +269,7 @@ public:
         UINT64 size = 0;
         type->GetUINT64(MF_MT_FRAME_SIZE, &size);
         w.width = UINT32(size >> 32), w.height = UINT32(size);
-        end_thread();
+        end_thread(selected);
         Lock l(lock_);
         if (shut_) return MF_E_SHUTDOWN;
         const bool again = started_;
@@ -429,8 +429,10 @@ private:
         return t.SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
     }
 
-    // Ends the thread and the camera's stream. Not with the lock held: the thread needs it to come to its end.
-    void end_thread() {
+    // Ends the thread and the camera's stream. Not with the lock held: the thread needs it to come to its end. Who starts the
+    // source while it runs, with pictures of another size, still waits for those that it has asked for, and asks for no more
+    // until they are there: these stay.
+    void end_thread(bool stays = false) {
         HANDLE t;
         {
             Lock l(lock_);
@@ -443,7 +445,7 @@ private:
         CloseHandle(t);
         phone_.stop();
         Lock l(lock_);
-        for (; waiting_; --waiting_, first_ = (first_ + 1) % ARRAYSIZE(tokens_))
+        for (; waiting_ && !stays; --waiting_, first_ = (first_ + 1) % ARRAYSIZE(tokens_))
             if (tokens_[first_]) tokens_[first_]->Release();
     }
 

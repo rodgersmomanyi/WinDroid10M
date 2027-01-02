@@ -4,7 +4,7 @@
 # Needs the secret CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`; the reviews count against that subscription). Without it nothing happens.
 # The variable CLAUDE_REVIEW_MODEL chooses the model (opus, sonnet, or a full name); without it, the subscription's default.
 #
-# A pull request is reviewed when it is opened and after each push, at most 8 times (review.py, MAX_ROUNDS). Not: drafts, those of bots,
+# A pull request is reviewed when it is opened and after each push, at most 3 times (review.py, MAX_ROUNDS). Not: drafts, those of bots,
 # those with the label skip-review. By hand, for any open one:  gh workflow run pr-review.yml -f pr=21
 #
 # pull_request_target, because a pull request from a fork gets no secrets otherwise. So this runs beside a secret, on text and code of

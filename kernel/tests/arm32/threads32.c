@@ -1,4 +1,5 @@
 // ARM32: several threads at once, and what one does to another: exclusive accesses, locks, suspend, registers, the end.
+// And what the C++ runtime of 2012 asks before it makes any: the highest node of the memory.
 // link: kernelbase.dll ntdll.dll
 #include "arm32.h"
 IMPORT HANDLE CreateThread(void*, u32, u32 (*)(void*), void*, u32, u32*);
@@ -23,6 +24,7 @@ IMPORT void* TlsGetValue(u32);
 IMPORT void AcquireSRWLockExclusive(void**);
 IMPORT void ReleaseSRWLockExclusive(void**);
 IMPORT int FlushProcessWriteBuffers(void);
+IMPORT int GetNumaHighestNodeNumber(u32*);
 typedef struct { void* a; i32 b, c; HANDLE d, e; u32 f; } Section;
 IMPORT void InitializeCriticalSection(Section*);
 IMPORT void EnterCriticalSection(Section*);
@@ -73,6 +75,9 @@ void start(void) {
     HANDLE t[kThreads];
     u32 id[kThreads], code, good = 0;
     slot = TlsAlloc();
+    u32 highest = 77;
+    const int nodes = GetNumaHighestNodeNumber(&highest);
+    say("highest node: %d, %d\n", nodes, highest);
     InitializeCriticalSection(&section);
     for (int i = 0; i < kThreads; ++i) t[i] = CreateThread(0, 0, counter, (void*)(i + 1), 0, &id[i]);
     WaitForMultipleObjects(kThreads, t, 1, 20000);

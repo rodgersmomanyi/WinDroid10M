@@ -9,6 +9,7 @@
 // does not wait in the call gets each request back that has no answer, once, with its own name for it: only that ends an
 // asynchronous call of rpcrt4. After them the message that the port is closed. What went along with one is free again.
 // The same for who is still connecting, whether the server has seen that or not.
+// A server that waits at a completion port hears of a client that has gone also when that was in its own process.
 // link: kernelbase.dll ntdll.dll
 #include "test.h"
 
@@ -393,6 +394,43 @@ static void server_is_ended(void) {
     }
 }
 
+static u16 g_seventh[] = L"\\RPC Control\\pnt-port-test-7";
+static u32 comes_and_goes(void* unused) {
+    (void)unused;
+    HANDLE port = connect_to(g_seventh, sizeof g_seventh);
+    Sleep(100);  // by now the server waits again
+    NtClose(port);
+    return 0;
+}
+
+static void goes_here(void) {
+    String name = {sizeof g_seventh - 2, sizeof g_seventh, g_seventh};
+    ObjectAttributes o = {sizeof o, 0, &name, 0x40};
+    PortAttributes a = {0, {12, 2, 0x101}, 0x200, 0, 0x10000, 1 << 26, 1 << 26, 1 << 26};
+    HANDLE port, there = 0, queue = CreateIoCompletionPort((HANDLE)-1, 0, 0, 0);
+    struct { u64 key; HANDLE port; } association = {7, queue};
+    i32 s = NtAlpcCreatePort(&port, &o, &a);
+    if (!s) s = NtAlpcSetInformation(port, 2, &association, sizeof association);
+    if (s) say("the server: %x\n", s);
+    say("a client in the server's process:");
+    for (int i = 0; i < 5; ++i) {
+        CreateThread(0, 0, comes_and_goes, 0, 0, 0);
+        for (int type = 0; type != 5;) {  // LPC_PORT_CLOSED
+            union { Message m; u8 room[0x200]; } in;
+            u64 size = sizeof in, key;
+            i64 now = 0;
+            u32 bytes;
+            void* of;
+            if (!GetQueuedCompletionStatus(queue, &bytes, &key, &of, 3000)) { say(" NOT TOLD\n"); return; }
+            if ((s = NtAlpcSendWaitReceivePort(port, 0, 0, 0, &in.m, &size, 0, &now))) { say(" %x\n", s); return; }
+            type = in.m.type & 0xFF;
+            if (type == 10) NtAlpcAcceptConnectPort(&there, port, 0, 0, 0, 0, &in.m, 0, 1);
+        }
+        NtClose(there);
+    }
+    say(" the server is told that it has gone\n");
+}
+
 void start(void) {
     const u16* last_word = GetCommandLineW();
     while (*last_word) ++last_word;
@@ -461,5 +499,6 @@ void start(void) {
     s = NtAlpcConnectPort(&again, &name, 0, &a, SENT | REQUEST, service, 0, 0, 0, 0, 0);
     say("when it connects, S-1-5-20: %x, no port: %d\n", s, !again);
     server_is_ended();
+    goes_here();
     ExitProcess(bad || g_wrong);
 }

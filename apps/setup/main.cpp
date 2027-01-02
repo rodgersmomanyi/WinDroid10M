@@ -41,6 +41,7 @@ IMPORT i32 RegDeleteKeyValueW(void*, const char16_t*, const char16_t*);
 IMPORT i32 RegOpenKeyExW(void*, const char16_t*, u32, u32, void**);
 IMPORT i32 RegEnumValueW(void*, u32, char16_t*, u32*, u32*, u32*, void*, u32*);
 IMPORT i32 RegCloseKey(void*);
+IMPORT i32 PackageFamilyNameFromId(const void*, u32*, char16_t*);
 IMPORT i32 RegOpenCurrentUser(u32, void**);
 IMPORT int ImpersonateLoggedOnUser(HANDLE);
 IMPORT int RevertToSelf();
@@ -58,6 +59,12 @@ IMPORT void* OpenSCManagerW(const char16_t*, const char16_t*, u32);
 IMPORT void* OpenServiceW(void*, const char16_t*, u32);
 IMPORT int ControlService(void*, u32, ServiceStatus*);
 IMPORT int QueryServiceStatus(void*, ServiceStatus*);
+struct ServiceProcess { ServiceStatus is; u32 process, flags; };
+IMPORT int QueryServiceStatusEx(void*, i32, void*, u32, u32*);
+IMPORT HANDLE OpenProcess(u32, int, u32);
+IMPORT int GetProcessTimes(HANDLE, u64*, u64*, u64*, u64*);
+IMPORT HRESULT CoCreateInstance(const GUID&, IUnknown*, u32, const GUID&, void**);
+IMPORT HRESULT CLSIDFromString(const char16_t*, GUID*);
 IMPORT int CloseServiceHandle(void*);
 IMPORT int StartServiceW(void*, u32, const char16_t**);
 IMPORT i32 RegEnumKeyExW(void*, u32, char16_t*, u32*, u32*, char16_t*, u32*, void*);
@@ -76,7 +83,6 @@ IMPORT void* CertOpenStore(const char*, u32, void*, u32, const void*);
 IMPORT int CertCloseStore(void*, u32);
 IMPORT int CertAddEncodedCertificateToStore(void*, u32, const u8*, u32, u32, void*);
 IMPORT int CryptStringToBinaryW(const char16_t*, u32, u32, u8*, u32*, u32*, u32*);
-IMPORT HRESULT DMProcessConfigXML(const char16_t*, u32, char16_t**);
 struct FindData { u32 attributes, times[6], size[2], reserved[2]; char16_t name[260], other[14]; u32 room[3]; };
 
 static const char16_t kPublisher[] = u"CN=W10M", kKnown[] = u"Software\\W10M\\Apps";  // the versions registered so far, by name
@@ -167,6 +173,67 @@ static bool something_to_do(List<App>& image, List<App>& list) {
     return false;
 }
 
+// ---- the phone's own list of apps and tiles (pacman) ----
+// Its interfaces have no name in any file of the image. Their places are read from RDXService.dll, MakeAppsUninstallableTask, and from
+// oobeeng.dll, which pins Windows' first tiles (docs/research/12-android-apps.md, section 8).
+static const GUID kApplications{0xb9e511fc, 0xe364, 0x497a, {0xa1, 0x21, 0xb7, 0xb3, 0x61, 0x2c, 0xed, 0xce}}, kReader{0x698d57c2, 0x292d, 0x4cf3, {0xb7, 0x3c, 0xd9, 0x5a, 0x69, 0x22, 0xed, 0x9a}},
+    kWriter{0xd622eede, 0x5363, 0x41fc, {0x91, 0xc3, 0x88, 0xe3, 0x21, 0x19, 0x1a, 0x34}};
+template <class... A> static HRESULT call(const Ref<IUnknown>& of, u32 place, A... with) { return of ? (*(HRESULT (***)(void*, A...))of.p)[place](of.p, with...) : E_FAIL; }
+static Ref<IUnknown> pacman(const GUID& interface) { Ref<IUnknown> r; CoCreateInstance(kApplications, nullptr, 0x17, interface, (void**)r.out()); return r; }
+static GUID guid(const Text& product) { GUID id{}; CLSIDFromString((Text(u"{") + product + u"}").data(), &id); return id; }
+// Windows' own apps are marked so that Start's menu has no "Uninstall" for them, and Windows refuses every removal (80073cfa), ours as well.
+// The test version 0.8.1-beta2 had marked the packages with Android apps, too: for them this takes the mark away.
+static HRESULT allow_uninstalling(const Text& product, bool yes = true) {
+    Ref<IUnknown> app; HRESULT hr = call(pacman(kReader), 9, guid(product), app.out());
+    return hr < 0 ? hr : call(app, 36, (i32)yes);
+}
+
+// ---- App Settings ----
+// The app that opens WinDroid's settings (the kernel makes no process of it: nt/android.cpp). It cannot be uninstalled, and it is on Start
+// from the beginning. That is done once: who unpins it does not want it there.
+static const char16_t kSettings[] = u"W10M.Settings", kSettingsProduct[] = u"5b8f3c10-7a4e-4d0b-9f51-57310d000006", kOwn[] = u"Software\\W10M", kPinned[] = u"SettingsPinned";
+static const u32 kStart = 0x80000000, kTries = 5, kIsPinned = 100;  // the value counts the starts in which it did not succeed, or is this
+static bool to_be_pinned(void* user) { u32 v = 0, size = 4; RegGetValueW(user, kOwn, kPinned, 0x10 /*DWORD*/, nullptr, &v, &size); return v < kTries; }
+// Where a tile is, counted in small ones: the row in bits 0 to 10, the folder it is in from bit 11, the column from 19, its height from 23, its
+// width from 27, and the two highest are set.
+struct Place {
+    u32 v;
+    u32 row() const { return v & 0x7FF; } u32 folder() const { return v >> 11 & 0xFF; } u32 column() const { return v >> 19 & 15; } u32 high() const { return v >> 23 & 15; } u32 wide() const { return v >> 27 & 7; }
+    static Place square(u32 row, u32 column) { return {0xC0000000 | 2 << 27 | 2 << 23 | column << 19 | row}; }
+    bool meets(const Place& o) const { return row() < o.row() + o.high() && o.row() < row() + high() && column() < o.column() + o.wide() && o.column() < column() + wide(); }
+};
+// Into the first gap that is large enough, or else below the last tile: no tile of the user's is moved. 1: Windows has not laid out Start yet.
+static HRESULT pin_settings() {
+    struct { u32 what = 10 /*the tiles of one hub*/, pad = 0, hub = kStart, rest[5] = {}; } filter;
+    static const struct { u32 pad = 0, size = 0; char16_t text[2] = {}; } none;  // a BSTR: the name of an app's own tile
+    auto reader = pacman(kReader), writer = pacman(kWriter); Ref<IUnknown> all; List<Place> taken; u32 columns = 4;
+    HRESULT hr = call(reader, 4, all.out(), &filter); if (hr < 0) return hr;
+    for (;;) {
+        Ref<IUnknown> tile; if (call(all, 3, tile.out()) || !tile) break;
+        Place at{}; if (call(tile, 7, kStart, &at.v) < 0 || at.folder()) continue;
+        taken.add(at); if (at.column() + at.wide() > columns) columns = at.column() + at.wide();
+    }
+    if (!taken.n) return 1;
+    Place at = Place::square(0, 0);
+    auto is_free = [&] { for (const Place& t : taken) if (at.meets(t)) return false; return true; };
+    while (!is_free()) at = at.column() + 4 <= columns ? Place::square(at.row(), at.column() + 2) : Place::square(at.row() + 1, 0);
+    for (int i = 0; i < 3; ++i) {
+        Ref<IUnknown> tile; i32 is = 0; hr = call(reader, 10, guid(kSettingsProduct), none.text, tile.out());
+        if (hr >= 0) hr = call(tile, 6, kStart, &is);
+        if (hr >= 0 && is) break;  // the user was faster
+        if (hr >= 0) hr = call(tile, 17, kStart, at.v);
+        if (hr >= 0) hr = call(tile, 19, kStart, 1);
+        if (hr >= 0) hr = call(writer, 4, tile.p);
+        if (hr != (HRESULT)0x80070129) break;  // the tile has changed since it was asked for
+    }
+    tell(Text(u"App Settings on Start, row ") + Text::of((i64)at.row()) + u", column " + Text::of((i64)at.column()) + u": " + hex((u32)hr)); return hr;
+}
+static void pin_settings_once() {
+    if (!to_be_pinned(kUser)) return;
+    HRESULT hr = pin_settings(); if (hr == 1) return;
+    u32 v = 0, size = 4; RegGetValueW(kUser, kOwn, kPinned, 0x10 /*DWORD*/, nullptr, &v, &size); v = hr < 0 ? v + 1 : kIsPinned; RegSetKeyValueW(kUser, kOwn, kPinned, 4, &v, 4);
+}
+
 static bool first_failure(const Text& name) {  // of this app in this session: the key is gone with it
     void* k = nullptr; u32 seen = 0, size = 4, one = 1; if (RegCreateKeyExW(kUser, u"Software\\W10M\\Failed", 0, nullptr, 1 /*volatile*/, 0xF003F, nullptr, &k, nullptr)) return true;
     RegGetValueW(k, nullptr, name.data(), 0x10 /*DWORD*/, nullptr, &seen, &size); RegSetValueExW(k, name.data(), 0, 4, &one, 4); RegCloseKey(k); return !seen;
@@ -182,7 +249,8 @@ static void update() {
     for (App& a : image) {
         App* was = find(list, a.name); if (was && !was->began && !(was->version < a.version)) continue;
         // Missing after a registration that was cut off or failed is not the user's doing.
-        if (was && !was->began && !was->failed && !installed(a.name).size()) { note(a.name, a.version); tell(a.name + u" stays away: the user has uninstalled it"); continue; }
+        const bool settings = a.name == kSettings;
+        if (was && !settings && !was->began && !was->failed && !installed(a.name).size()) { note(a.name, a.version); tell(a.name + u" stays away: the user has uninstalled it"); continue; }
         Version old = was ? was->version : Version(); u32 tries = was ? was->tries : 0; auto began = [&] { note(a.name, old, tries ? Text(kBegan) + u" " + Text::of(tries) : Text(kBegan)); }; began();
         HRESULT hr = E_FAIL; Text name = a.name + u" " + text(a.version);
         for (int i = 0; i < 2 && hr < 0 && hr != kNoAnswer; ++i) {  // after a cut at the tile the first try fails and the second succeeds (see inbox())
@@ -190,6 +258,8 @@ static void update() {
             if (hr >= 0 && installed(a.name).find(Text(u"_") + text(a.version) + u"_") < 0) hr = (HRESULT)0x80070490 /*not found*/;
             tell(name + (hr < 0 ? u" is not registered: " + hex((u32)hr) : Text(u" is registered")));
         }
+        // Start asks whether an app can be uninstalled when it hears of it: so it hears of this one again.
+        if (hr >= 0 && settings && allow_uninstalling(kSettingsProduct, false) >= 0) do_register(manager, a.folder, DeploymentOptions::DevelopmentMode);
         if (hr >= 0) { note(a.name, a.version); continue; }
         if (hr == kNoAnswer) { tell(u"Windows has not answered for two minutes: the next start goes on"); return; }  // the others would wait behind it
         if (first_failure(a.name)) ++tries;
@@ -198,6 +268,7 @@ static void update() {
     }
     for (App& a : list) {  // the image has it no more: its program is gone, so its entry goes too
         if (find(image, a.name)) continue;
+        if (a.name == kSettings) allow_uninstalling(kSettingsProduct);
         Text full = installed(a.name); HRESULT hr = full.size() ? wait(ask(manager, &IPackageManager::RemovePackageAsync, full.h)) : 0;
         tell(a.name + u" is no more in the image: " + (full.size() ? hex((u32)hr) : Text(u"it was not installed"))); if (hr >= 0) RegDeleteKeyValueW(kUser, kKnown, a.name.data());
     }
@@ -269,7 +340,35 @@ static u32 uninstalled() { bool answered; u32 n = published(0x0D83063EA3BD9075, 
 static void* tiles_key() { void* key = nullptr; RegCreateKeyExW((void*)(i64)(i32)0x80000002, u"SOFTWARE\\W10M\\Tiles", 0, nullptr, 1 /*volatile*/, 0xF003F, nullptr, &key, nullptr); return key; }
 static u32 dealt_with() { void* k = tiles_key(); u32 v = 0, size = 4; if (k) { RegGetValueW(k, nullptr, u"Stamp", 0x10 /*DWORD*/, nullptr, &v, &size); RegCloseKey(k); } return v; }
 static void deal_with(u32 stamp) { void* k = tiles_key(); if (k) { RegSetValueExW(k, u"Stamp", 0, 4, &stamp, 4); RegCloseKey(k); } }
+// Windows' installer (AppXSvc) goes on calling the tile service that was there when it started. When there is another one since then, Start
+// hears nothing of the apps that are registered: they are in no list until Start is started again. Stopped, the installer comes back by
+// itself with the next registration, and finds the new one.
+static void stop_installer(void* manager) {
+    void* s = OpenServiceW(manager, u"AppXSvc", 4 | 0x20 /*status, stop*/); if (!s) return;
+    ServiceStatus is{}; u64 since = GetTickCount64();
+    if (ControlService(s, 1, &is)) while (QueryServiceStatus(s, &is) && is.state == 3 && GetTickCount64() - since < 10000) Sleep(50);
+    log(Text(u"Windows' installer ") + (is.state == 1 ? u"is stopped" : u"goes on")); CloseServiceHandle(s);
+}
+static u64 service_began(void* manager, const char16_t* name) {  // when its process was started; 0: there is none
+    void* s = OpenServiceW(manager, name, 4); ServiceProcess is{}; u32 n = 0; u64 t[4] = {};
+    if (s && QueryServiceStatusEx(s, 0, &is, sizeof is, &n) && is.process) if (HANDLE p = OpenProcess(0x1000 /*limited information*/, 0, is.process)) { GetProcessTimes(p, t, t + 1, t + 2, t + 3); CloseHandle(p); }
+    if (s) CloseServiceHandle(s); return t[0];
+}
+// Before a registration: Android may have ended the tile service as well, and nobody has told the installer.
+static void renew_installer() {
+    void* manager = OpenSCManagerW(nullptr, nullptr, 1); if (!manager) return;
+    u64 installer = service_began(manager, u"AppXSvc"), tiles = service_began(manager, u"tiledatamodelsvc");
+    if (installer && tiles > installer) stop_installer(manager);
+    CloseServiceHandle(manager);
+}
+// Who holds it registers packages, or stops the services for that. A registration that loses the tile service on its way fails (80073cf6).
+struct Turn {
+    HANDLE h = CreateMutexW(nullptr, 0, u"Local\\W10MInstallQueue");
+    Turn() { if (h) WaitForSingleObject(h, 300000); }
+    ~Turn() { if (h) { ReleaseMutex(h); CloseHandle(h); } }
+};
 static void close_tiles() {
+    Turn turn;
     void* manager = OpenSCManagerW(nullptr, nullptr, 1), *s = manager ? OpenServiceW(manager, u"tiledatamodelsvc", 4 | 0x20 /*status, stop*/) : nullptr; ServiceStatus is{}; u64 since = GetTickCount64();
     bool asked = s && ControlService(s, 1 /*stop*/, &is); u32 error = asked ? 0 : GetLastError();
     // It is only asked. If that takes long it is left alone: a service that is killed may leave less than it had.
@@ -277,6 +376,7 @@ static void close_tiles() {
     bool stopping = false;
     if (asked) for (; QueryServiceStatus(s, &is) && is.state != 1 && GetTickCount64() - since < (stopping ? 10000 : 2000); Sleep(50)) { if (is.state == 3) stopping = true; else if (stopping) { is.state = 1; break; } }
     log(Text(u"the tile service ") + (error == 1062 ? Text(u"does not run") : error ? Text(u"was not stopped, error ") + Text::of(error) : is.state == 1 ? Text(u"has closed its database, after ") + Text::of((i64)(GetTickCount64() - since)) + u" ms" : Text(u"does not stop, it is left alone")));
+    if (asked) stop_installer(manager);
     if (s) CloseServiceHandle(s); if (manager) CloseServiceHandle(manager);
 }
 // Without that answer nobody knows why the service was started: 10 s once, and the stop. But the stop starts Start anew, and
@@ -523,7 +623,7 @@ static const char16_t kSideloadQueue[] = u"C:\\Data\\Programs\\W10MSideload\\Que
 static const char16_t kSideloadStatus[] = u"C:\\Data\\Programs\\W10MSideload\\Status";
 
 struct InstallJob {
-    Text id, mode, file, loose, deps, loose_deps, cert, pkg_name, pkg_publisher, product_id;
+    Text id, mode, file, loose, deps, loose_deps, cert, pkg_name, pkg_publisher, product_id, anew, capabilities;
 };
 static Text sanitize_line(const Text& s) {
     Letters l; l.reserve(s.size());
@@ -560,10 +660,12 @@ static bool read_job(const Text& path, InstallJob& j) {
         else if (k == u"loose") j.loose = v;
         else if (k == u"deps") j.deps = v;
         else if (k == u"loose_deps") j.loose_deps = v;
+        else if (k == u"anew") j.anew = v;
         else if (k == u"cert") j.cert = v;
         else if (k == u"pkg_name") j.pkg_name = v;
         else if (k == u"pkg_publisher") j.pkg_publisher = v;
         else if (k == u"product_id") j.product_id = v;
+        else if (k == u"capabilities") j.capabilities = v;
     }
     return j.id.size() > 0;
 }
@@ -617,35 +719,8 @@ static HRESULT install_cert_file(const Text& path, Text& err) {
     }
     return 0;
 }
-static Text xml_escape(const Text& s) {
-    Letters l; l.reserve(s.size() + 8);
-    for (u32 i = 0; i < s.size(); ++i) {
-        char16_t c = s[i];
-        if (c == '&') l << u"&amp;";
-        else if (c == '<') l << u"&lt;";
-        else if (c == '>') l << u"&gt;";
-        else if (c == '"') l << u"&quot;";
-        else l.add(c);
-    }
-    return text_of(l);
-}
-static HRESULT install_xap_csp(const Text& file, const Text& product_id, Text& err) {
-    Text pid = product_id.size() ? product_id : Text(u"{00000000-0000-0000-0000-000000000000}");
-    if (pid.size() && pid[0] != '{') pid = Text(u"{") + pid + u"}";
-    Text xml = Text(u"<wap-provisioningdoc><characteristic type=\"AppInstall\"><characteristic type=\"XapPackage\">")
-        + u"<parm name=\"ProductID\" value=\"" + xml_escape(pid) + u"\"/>"
-        + u"<parm name=\"XapPath\" value=\"" + xml_escape(file) + u"\"/>"
-        + u"<parm name=\"InstanceID\" value=\"{00000000-0000-0000-0000-000000000000}\"/>"
-        + u"<parm name=\"PayloadID\" value=\"{00000000-0000-0000-0000-000000000000}\"/>"
-        + u"</characteristic></characteristic></wap-provisioningdoc>";
-    char16_t* out = nullptr;
-    HRESULT hr = DMProcessConfigXML(xml.data(), 1 /*CFGFLAG_PROCESS*/, &out);
-    if (hr < 0) err = Text(u"DMProcessConfigXML XapPackage failed: 0x") + hex((u32)hr);
-    log(Text(u"XAP CSP ") + file + u" -> " + hex((u32)hr));
-    return hr;
-}
-static void remove_existing_package(IPackageManager* manager, const Text& pkg_name, const Text& pkg_publisher) {
-    if (!pkg_name.size()) return;
+static HRESULT remove_existing_package(IPackageManager* manager, const Text& pkg_name, const Text& pkg_publisher) {  // the last error, 0: it is not there any more
+    HRESULT bad = 0; if (!pkg_name.size()) return bad;
     if (pkg_publisher.size()) {
         auto all = ask(manager, &IPackageManager::FindPackagesByUserSecurityIdNamePublisher, Text().h, pkg_name.h, pkg_publisher.h);
         auto it = all ? ask(all, &IIterable<IPackage*>::First) : nullptr;
@@ -658,10 +733,10 @@ static void remove_existing_package(IPackageManager* manager, const Text& pkg_na
                 Text full = ask(id, &IPackageId::get_FullName);
                 if (full.size()) {
                     HRESULT r = wait(ask(manager, &IPackageManager::RemovePackageAsync, full.h));
-                    tell(Text(u"removed conflicting ") + full + u": " + hex((u32)r));
+                    tell(Text(u"removed conflicting ") + full + u": " + hex((u32)r)); if (r < 0) bad = r;
                 }
             }
-            return;
+            return bad;
         }
     }
     // Publisher changed (e.g. Store -> unsigned/debug): scan user packages by Name.
@@ -678,16 +753,62 @@ static void remove_existing_package(IPackageManager* manager, const Text& pkg_na
                 Text full = ask(id, &IPackageId::get_FullName);
                 if (full.size()) {
                     HRESULT r = wait(ask(manager, &IPackageManager::RemovePackageAsync, full.h));
-                    tell(Text(u"removed existing ") + full + u": " + hex((u32)r));
+                    tell(Text(u"removed existing ") + full + u": " + hex((u32)r)); if (r < 0) bad = r;
                 }
             }
         }
     }
+    return bad;
 }
 static bool is_conflict_hr(HRESULT hr) {
     return hr == (HRESULT)0x80073D06 || hr == (HRESULT)0x80073CFB || hr == (HRESULT)0x80073CFF || hr == (HRESULT)0x80073CF6;
 }
-static u32 install_user_job(const Text& job_path) {  // returns 0=ok, 1=failed, 2=xap_needs_csp
+// An attribute, the first of that name.
+static Text attribute(const Text& xml, const char16_t* name) {
+    Text want = Text(u" ") + name + u"=\""; int from = xml.find(want); if (from < 0) return Text();
+    u32 begin = (u32)from + want.size(); int end = xml.find(u"\"", begin); return end < 0 ? Text() : xml.mid(begin, (u32)end - begin);
+}
+// Registers a folder with Android apps.
+// Windows may say "Adding a tile failed": Android has ended the tile service on the way, and it is there again a moment later. Or too much is
+// new in the package (12-android-apps.md, section 2): then it is removed first, and its tiles leave Start with it. It cannot stay as it
+// is: Start shows its apps until Windows starts again, and then no more. But if Windows is being turned off, nothing is wrong with it and
+// nothing is removed: the user would lose its tiles. WinDroid asks again after the next start.
+constexpr HRESULT kEnding = (HRESULT)0x8007045B;
+static HRESULT list_folder(IPackageManager* manager, const Text& folder, bool& restart) {
+    constexpr HRESULT kTile = (HRESULT)0x80073CF6; HRESULT hr = 0;
+    List<u8> b; read_file(folder + u"\\AppxManifest.xml", b); Text manifest = from_utf8(b.p, b.n);
+    allow_uninstalling(attribute(manifest, u"PhoneProductId"));
+    for (int i = 0; i < 3; ++i) {
+        Text why; hr = do_register_ex(manager, folder, DeploymentOptions::DevelopmentMode, &why); if (hr != kTile || i == 2) break;
+        if (why.find(u"8007045B") >= 0) return kEnding;  // as Windows' own text says; the result is the same for both
+        restart = true;  // of the tile service that is there now the installer knows nothing (stop_installer() above)
+        Sleep(1000); if (i == 1) remove_existing_package(manager, identity(manifest, u"Name"), kPublisher);
+    }
+    return hr;
+}
+// mode=android: the packages by which Windows lists the phone's Android apps (docs/research/12-android-apps.md). WinDroid writes them, and
+// they stay in their folders. `loose` are the folders to register, `pkg_name` the packages that are to go, `product_id` theirs; one after
+// the other, so that the status can say what became of each: "message=<folder or name>:<result>|...". With `anew` Start is started again
+// after it: it goes on showing some of the old names and colours when many change at once.
+static u32 list_android_apps(IPackageManager* manager, const InstallJob& j) {  // returns 0=ok, 1=failed, 3=Start is to be started again
+    List<Text> folders, gone, products; split_pipe(j.loose, folders); split_pipe(j.pkg_name, gone); split_pipe(j.product_id, products);
+    Letters said; HRESULT bad = 0; bool restart = gone.n || j.anew.size();
+    for (const Text& p : products) allow_uninstalling(p);
+    for (const Text& name : gone) {
+        write_job_status(j.id, u"running", u"removing", bad, u"android", text_of(said));
+        HRESULT hr = remove_existing_package(manager, name, kPublisher); if (hr < 0) bad = hr;
+        said << name << u":" << hex((u32)hr) << u"|";
+    }
+    for (const Text& folder : folders) {
+        write_job_status(j.id, u"running", u"registering", bad, u"android", text_of(said));
+        HRESULT hr = list_folder(manager, folder, restart); if (hr < 0) bad = hr;
+        said << folder << u":" << hex((u32)hr) << u"|";
+        if (hr == kEnding) break;
+    }
+    write_job_status(j.id, bad < 0 ? u"error" : u"done", u"done", bad, u"android", text_of(said));
+    return restart ? 3 : bad < 0 ? 1 : 0;
+}
+static u32 install_user_job(const Text& job_path) {  // returns 0=ok, 1=failed, 3=see list_android_apps()
     InstallJob j;
     if (!read_job(job_path, j)) return 1;
     auto manager = create<IPackageManager>(u"Windows.Management.Deployment.PackageManager");
@@ -695,6 +816,7 @@ static u32 install_user_job(const Text& job_path) {  // returns 0=ok, 1=failed, 
         write_job_status(j.id, u"error", u"init", E_FAIL, u"none", u"Could not create PackageManager");
         return 1;
     }
+    if (j.mode == u"android") return list_android_apps(manager, j);
     const DeploymentOptions kForce = DeploymentOptions::ForceApplicationShutdown;
     const DeploymentOptions kDevForce = (DeploymentOptions)((u32)DeploymentOptions::DevelopmentMode | (u32)DeploymentOptions::ForceApplicationShutdown);
     // 1. Install any declared dependency packages first.
@@ -717,18 +839,7 @@ static u32 install_user_job(const Text& job_path) {  // returns 0=ok, 1=failed, 
         }
     }
     Text err;
-    // 2. XAP package: try PackageManager first, signal parent to try DMProcessConfigXML CSP if needed.
-    if (j.mode == u"xap") {
-        write_job_status(j.id, u"running", u"installing_xap", 0, u"xap_pm", u"Installing XAP via PackageManager");
-        HRESULT hr = do_add_package_ex(manager, j.file, kForce, &err);
-        if (hr >= 0) {
-            write_job_status(j.id, u"done", u"done", 0, u"xap_pm", u"Installed");
-            return 0;
-        }
-        write_job_status(j.id, u"running", u"installing_xap", hr, u"xap_csp", err.size() ? err : Text(u"Retrying via XAP CSP"));
-        return 2;
-    }
-    // 3. Direct loose registration (unsigned / MSIX / clamped MinVersion / dev build).
+    // 2. Direct loose registration (unsigned / MSIX / clamped MinVersion / dev build).
     if (j.mode == u"loose" && j.loose.size()) {
         write_job_status(j.id, u"running", u"installing_loose", 0, u"loose", u"Registering unpacked package in developer mode");
         HRESULT hr = do_register_ex(manager, j.loose, kDevForce, &err);
@@ -744,7 +855,7 @@ static u32 install_user_job(const Text& job_path) {  // returns 0=ok, 1=failed, 
         write_job_status(j.id, u"error", u"installing_loose", hr, u"loose", err.size() ? err : u"RegisterPackageAsync failed: 0x" + hex((u32)hr));
         return 1;
     }
-    // 4. Auto / Package mode: try AddPackageAsync first, then conflict-replace, then loose DevelopmentMode fallback.
+    // 3. Auto / Package mode: try AddPackageAsync first, then conflict-replace, then loose DevelopmentMode fallback.
     HRESULT hr = E_FAIL;
     if (j.file.size() && exists(j.file)) {
         write_job_status(j.id, u"running", u"installing_package", 0, u"package", u"Installing package");
@@ -778,6 +889,38 @@ static u32 install_user_job(const Text& job_path) {  // returns 0=ok, 1=failed, 
     write_job_status(j.id, u"error", u"installing_package", hr, u"package", err.size() ? err : u"Installation failed: 0x" + hex((u32)hr));
     return 1;
 }
+// What an app of Windows Phone 8 may use (ID_CAP_IDENTITY_DEVICE and the like) is in its WMAppManifest.xml, and the package that WinDroid
+// makes of such an app has no place for it (docs/research/11-apps.md). Windows keeps it in the registry, in RequiredCapabilities of the
+// package's chamber, which it has made when it registered the package. Here the names are added there. The kernel takes those
+// that are for any app, and no others (nt/secmgr.cpp).
+static void declare(const InstallJob& j) {
+    struct { u32 reserved, architecture; u64 version; const char16_t *name, *publisher, *resource, *hash; } id{0, 0, 0, j.pkg_name.data(), j.pkg_publisher.data(), nullptr, nullptr};
+    char16_t family[70]; u32 n = 70;
+    if (i32 e = PackageFamilyNameFromId(&id, &n, family)) { log(Text(u"capabilities: no such package name, ") + Text::of((u32)e)); return; }
+    const Text key = Text(u"SOFTWARE\\Microsoft\\SecurityManager\\Applications\\") + family;
+    static const char16_t kList[] = u"RequiredCapabilities";
+    List<char16_t> all; u32 size = 0, type = 0;
+    if (!RegGetValueW(kMachine, key.data(), kList, 0x20 /*REG_MULTI_SZ*/, &type, nullptr, &size) && size > 2) {
+        all.reserve(size / 2 + 1);
+        if (!RegGetValueW(kMachine, key.data(), kList, 0x20, &type, all.p, &size)) all.n = size / 2;
+        while (all.n && !all.p[all.n - 1]) --all.n;  // the zeros at the end
+        if (all.n) all.add(0);
+    }
+    auto listed = [&](const Text& name) {
+        for (u32 at = 0; at < all.n;) { Text one(all.p + at); if (one == name) return true; at += one.size() + 1; }
+        return false;
+    };
+    for (u32 from = 0, to; from < j.capabilities.size(); from = to + 1) {
+        int end = j.capabilities.find(u";", from); to = end < 0 ? j.capabilities.size() : (u32)end;
+        Text name = j.capabilities.mid(from, to - from);
+        if (name.find(u"ID_CAP_") || listed(name)) continue;
+        for (u32 i = 0; i < name.size(); ++i) all.add(name[i]);
+        all.add(0);
+    }
+    all.add(0);
+    i32 e = RegSetKeyValueW(kMachine, key.data(), kList, 7 /*REG_MULTI_SZ*/, all.p, 2 * all.n);
+    log(Text(u"capabilities of ") + family + u": " + j.capabilities + u" -> " + Text::of((u32)e));
+}
 static bool has_queued_jobs() {
     FindData f; HANDLE h = FindFirstFileW((Text(kSideloadQueue) + u"\\*.job").data(), &f);
     if (h == (HANDLE)-1) return false;
@@ -786,8 +929,7 @@ static bool has_queued_jobs() {
 }
 static void process_install_queue(HANDLE token, void* environment) {
     if (!has_queued_jobs()) return;
-    HANDLE mtx = CreateMutexW(nullptr, 0, u"Local\\W10MInstallQueue");
-    if (mtx) WaitForSingleObject(mtx, 120000);
+    Turn turn;
     List<Text> jobs;
     FindData f; HANDLE h = FindFirstFileW((Text(kSideloadQueue) + u"\\*.job").data(), &f);
     if (h != (HANDLE)-1) {
@@ -796,12 +938,15 @@ static void process_install_queue(HANDLE token, void* environment) {
         } while (FindNextFileW(h, &f));
         FindClose(h);
     }
-    if (jobs.n) ensure_sideload_unlocked();
-    bool any_installed = false;
+    bool any_installed = false, room = false;
     for (const Text& job_path : jobs) {
         InstallJob j;
         if (!read_job(job_path, j)) { DeleteFileW(job_path.data()); continue; }
         log(Text(u"sideload job ") + j.id + u" mode=" + j.mode);
+        const bool android = j.mode == u"android";
+        // The user asks for what the installer does. The Android apps WinDroid lists by itself, whenever one of them changes: who has
+        // switched developer mode off keeps it off, and is told why they stay as they are (80073cff).
+        if (!android) ensure_sideload_unlocked(); else if (number(u"AppsComplete")) developer_mode();
         // Install certificate as SYSTEM if this is a cert job or carries a sidecar cert.
         if (j.cert.size() && exists(j.cert)) {
             write_job_status(j.id, u"running", u"installing_cert", 0, u"cert", u"Installing certificate to Trusted Root");
@@ -819,6 +964,7 @@ static void process_install_queue(HANDLE token, void* environment) {
             continue;
         }
         // Run PackageManager step as the phone's user.
+        renew_installer();
         Text arg = Text(u"install-user \"") + job_path + u"\"";
         HANDLE child = as_user(token, environment, arg.data());
         u32 code = 1;
@@ -828,22 +974,14 @@ static void process_install_queue(HANDLE token, void* environment) {
         } else {
             write_job_status(j.id, u"error", u"init", E_FAIL, u"none", u"Could not start installer in user session");
         }
-        if (code == 2 && j.mode == u"xap") {
-            // Fallback to AppInstallCSP XapPackage as SYSTEM.
-            Text xerr;
-            HRESULT xhr = install_xap_csp(j.file, j.product_id, xerr);
-            if (xhr >= 0) {
-                write_job_status(j.id, u"done", u"done", 0, u"xap_csp", u"Installed (XAP CSP)");
-                code = 0;
-            } else {
-                write_job_status(j.id, u"error", u"installing_xap", xhr, u"xap_csp", xerr);
-            }
-        }
-        if (code == 0) any_installed = true;
+        if (!android && code == 0 && j.capabilities.size()) declare(j);
+        if (android ? code == 3 : code == 0) any_installed = true;  // new Android apps are listed without it
+        if (android && j.pkg_name.size()) room = true;
         DeleteFileW(job_path.data());
     }
     if (any_installed) close_tiles();
-    if (mtx) { ReleaseMutex(mtx); CloseHandle(mtx); }
+    // Where there were as many packages as Windows allows, it has refused the newer versions of our own apps at this start.
+    if (room && number(u"AppsComplete") && !windows_is_busy()) if (HANDLE child = as_user(token, environment, u"update")) CloseHandle(child);
 }
 // ---- cameras ----
 // Apps find a camera's pictures (MediaCapture.FrameSources) in a list that only Windows' service FrameServer writes, when it starts.
@@ -887,10 +1025,10 @@ static void service_main(u32, char16_t**) {
         upgrade_stubs(token, environment);
         install_edge(token, environment);
     }
-    bool work = false;
-    if (token && ImpersonateLoggedOnUser(token)) { bool open = !RegOpenCurrentUser(0x20019 /*KEY_READ*/, &user); RevertToSelf(); if (open) { done(user, list); work = image.n || list.n; RegCloseKey(user); } }
+    bool work = false, pin = false;
+    if (token && ImpersonateLoggedOnUser(token)) { bool open = !RegOpenCurrentUser(0x20019 /*KEY_READ*/, &user); RevertToSelf(); if (open) { done(user, list); work = image.n || list.n; pin = find(image, kSettings) && to_be_pinned(user); RegCloseKey(user); } }
     // An updated drive may have all our apps already but no switch any more, because it came with its former image.
-    bool todo = work && something_to_do(image, list), mode = work && image.n && (todo || !number(kModeNote));
+    bool todo = work && (pin || something_to_do(image, list)), mode = work && image.n && (todo || !number(kModeNote));
     if ((todo || mode) && number(u"AppsComplete") && !windows_is_busy() && (!mode || developer_mode()) && todo) if (HANDLE child = as_user(token, environment, u"update")) CloseHandle(child);
     if (token && number(u"AppsComplete") && !windows_is_busy()) process_install_queue(token, environment);
     if (token) CloseHandle(token);
@@ -920,7 +1058,7 @@ extern "C" void start() {
         if (cmd == u"windows") ExitProcess(inbox());
         if (cmd == u"stubs") ExitProcess(stubs());
         if (cmd == u"edge") ExitProcess(edge());
-        update(); ExitProcess(0);
+        update(); pin_settings_once(); ExitProcess(0);
     }
     if (cmd.starts(u"install-user ")) {
         also_say = [](const Text& t) { static char16_t path[300]; if (!*path) ExpandEnvironmentStringsW(u"%LOCALAPPDATA%\\W10MApps.txt", path, 300); append_line(path, t); };

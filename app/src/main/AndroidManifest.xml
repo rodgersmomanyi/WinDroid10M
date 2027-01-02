@@ -21,14 +21,25 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Asked for when a Windows program or WebRTC page wants the camera / mic. -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Asked for when a Windows program or WebRTC page wants the microphone. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <!-- The phone's motor, for Windows and its programs. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <!-- In-app self-update opens the downloaded APK in Android's package installer. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+
+    <!-- The phone's apps, for Windows' list: Android tells an app of no others than those that it asks for here. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
 
     <application
         android:allowBackup="false"
@@ -51,6 +62,26 @@
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
         </activity>
+        <!-- Windows as the home screen (Home.kt). Off, and so in nobody's way, until the user switches it on in the settings. -->
+        <activity-alias
+            android:name=".HomeScreen"
+            android:enabled="false"
+            android:exported="true"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
+        <!-- Android's apps while Windows is not there to list them. -->
+        <activity
+            android:name=".AppsActivity"
+            android:exported="false"
+            android:label="@string/android_apps"
+            android:screenOrientation="portrait"
+            android:theme="@style/Settings"
+            android:taskAffinity="${applicationId}.apps" />
         <!-- Settings in its own task so opening from the launcher shortcut leaves Windows' task untouched. -->
         <activity
             android:name=".SettingsActivity"

@@ -400,7 +400,7 @@ NTSYS(NtGdiGetDeviceCaps) {
     case 90: return 96;   // LOGPIXELSY
     case 104: return 0;   // SIZEPALETTE
     case 108: return 24;  // COLORRES
-    case 116: return 60;  // VREFRESH
+    case 116: return g_config.refresh_rate;  // VREFRESH
     case 117: return static_cast<u64>(screen()->height);  // DESKTOPVERTRES
     case 118: return static_cast<u64>(screen()->width);   // DESKTOPHORZRES
     case 38: return 0x7E99;  // RASTERCAPS

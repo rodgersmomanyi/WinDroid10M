@@ -21,6 +21,7 @@ const std::string& fs_root();
 
 struct Volume {
     char16_t letter;       // 0: it has none
+    char16_t alias;        // 0: none; on W10M, Data is mounted at C:\Data and also aliased as U: for StorSvc
     u32 number;            // of \Device\HarddiskVolume, and the end of the volume's name; on the disk also the partition's
     std::string host;      // its directory, without a slash at the end
     std::u16string label;  // on the disk also the partition's name
@@ -61,7 +62,9 @@ struct ResolvedPath {
 };
 
 // Resolves an NT path. Returns OBJECT_PATH_SYNTAX_BAD / OBJECT_PATH_NOT_FOUND on failure.
-NTSTATUS resolve_nt_path(const std::u16string& nt, ResolvedPath& out);
+// `allow_res_fallback`: for who only reads. On a screen that is not 1440x2560, a missing <W>x<H> asset in C:\Windows or
+// C:\Programs is then the 1440x2560 one.
+NTSTATUS resolve_nt_path(const std::u16string& nt, ResolvedPath& out, bool allow_res_fallback = false);
 // The host path of a file or folder on drive C:, as "\\Windows\\system.ini". Windows gives folders the spelling it likes
 // (AppRepository\PACKAGES), so the kernel itself must not put such a path together either.
 // If a folder on the way is missing, it is the path of that one.

@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "calls.hpp"
+#include "hostinfo.hpp"
 #include "ke.hpp"
 #include "log.hpp"
 #include "nt/token.hpp"
@@ -37,6 +38,9 @@ constexpr u64 kLeaving = 3000;   // and longer, if somebody is about to end: who
 constexpr u64 kSetup = 60000;    // our service: nobody looks, but what it was to do would be lost
 constexpr u64 kFull = 500;       // a task: a process that was just made counts twice for a moment
 constexpr u64 kIdle = 10000;     // for so long a helper has used no processor time before it is taken for idle
+constexpr u64 kLook = 3000;      // after the end of an app for want of memory, before the next one
+// The phone is short of memory when less than a tenth of it is available; the tenth counts as at least kLeast, at most kEnough:
+constexpr u64 kLeast = 512ull << 20, kEnough = 1536ull << 20;
 
 // These help an app for a moment and stay for minutes in case of more. They start anew when they are wanted.
 constexpr const char* kHelpers[] = {"backgroundTaskHost.exe", "smartscreen.exe"};
@@ -54,7 +58,7 @@ struct State {
     // are those of the app.
     std::atomic<i32> children{0};
     std::atomic<i32> limit{kUsual};  // 0: none
-    std::atomic<i32> keep{0};  // POCKETNT_SUSPENDED: so many apps may stay suspended, 0: all
+    std::atomic<i32> keep{0};  // POCKETNT_SUSPENDED: so many apps may stay suspended, 0: all that there is memory for
     Helper helpers[8];         // watch() looks at them. The lock of ke.hpp
 };
 State* g_state = nullptr;
@@ -144,14 +148,18 @@ int end(const App& a) {
 }
 
 // Ends the app that was suspended the longest time ago; the one that was in front last only if it has to be. False: there is none.
-bool end_one(bool has_to_be) {
+// memory: it is that what is short, not the number of processes.
+bool end_one(bool has_to_be, const PhoneMemory* memory = nullptr) {
     for (App& a : suspended()) {
         if (a.last && !has_to_be) return false;
         ke::Guard g;
         const int before = running() - ke::leaving(), n = end(a);
         if (!n) continue;
-        logf("[process] BUDGET: ended %s (suspended for %llu s), %d left", name_of(a.image).c_str(),
-             (unsigned long long)((now_ms() - a.since) / 1000), before - n);
+        const unsigned long long seconds = (now_ms() - a.since) / 1000;
+        const auto mb = [](u64 bytes) { return (unsigned long long)(bytes >> 20); };
+        if (memory) logf("[process] MEMORY: ended %s (suspended for %llu s), %llu of %llu MB were available, %llu of %llu MB of swap",
+                         name_of(a.image).c_str(), seconds, mb(memory->available), mb(memory->total), mb(memory->swap_free), mb(memory->swap));
+        else logf("[process] BUDGET: ended %s (suspended for %llu s), %d left", name_of(a.image).c_str(), seconds, before - n);
         return true;
     }
     return false;
@@ -228,6 +236,28 @@ bool end_helper() {
         return true;
     }
     return false;
+}
+
+// Android ends whoever is in front, too, and so all of Windows, when a tenth of the swap is left and it needs pages at once. A
+// lot may still be "available" then, up to 30 % where it was measured: files that would have to be read again. So swap that is
+// nearly used up counts as well, but not alone: a phone with much memory may have it so all the time.
+bool short_of_memory(const PhoneMemory& m) {
+    if (!m.total || !m.available) return false;  // it does not say
+    return m.available < std::clamp(m.total / 10, kLeast, kEnough) || (m.swap_free < m.swap / 5 && m.available < m.total / 3);
+}
+
+// Without a cap: all stay until the phone is short of memory. Then the one suspended the longest time ago goes, and before
+// the next one there is a look at what that has brought: what an app had is free only a moment after its end.
+void keep_while_memory_lasts() {
+    static u64 again = 0;  // watch() has one thread
+    const PhoneMemory m = phone_memory();
+    if (!short_of_memory(m) || now_ms() < again) return;
+    {
+        ke::Guard g;
+        if (ke::leaving()) return;
+    }
+    if (!end_one(false, &m)) return;
+    again = now_ms() + kLook;
 }
 
 // The processes that the app has started before us, for Android to end first (POCKETNT_CANARY).
@@ -321,7 +351,10 @@ void watch() {
         logf("[process] BUDGET: Android has begun to end processes of the app, from now on %d", s.limit.load());
     }
     if (s.limit && win32k::session_has(win32k::SLOT_KE)) look_at_helpers();
-    if (const int most = s.keep; most && win32k::session_has(win32k::SLOT_KE)) keep_only(static_cast<size_t>(most));
+    if (win32k::session_has(win32k::SLOT_KE)) {
+        if (const int most = s.keep) keep_only(static_cast<size_t>(most));
+        else keep_while_memory_lasts();
+    }
     // Some may have been started over the budget, and an app suspended since.
     while (win32k::session_has(win32k::SLOT_KE)) {
         {

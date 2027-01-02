@@ -2,6 +2,13 @@ created: 0
 connected: 0
 asked: 0
 the answer: 2a
+its number while the client waits: in the message 1, in the context 1
+and then: 1, 1, in the answer 1, 1
+the rest of the contexts: 20000000 77 0 0, 77
+only sent: 0
+the answer: 0, 34, 78
+its number: 1, 1, in the answer 1, 1
+not sent: c000000d, 0 0 6 6
 a section: 0
 1200 views there and back, wrong: 0
 the server is done: 0

@@ -597,8 +597,8 @@ u32 allowed_access(u64 sd, const Token& t, const u32* gm, const Sid* self) {
     if (who->package)
         allowed &= rights_of(dacl, gm, self, [&](const Sid& sid, bool deny) {
             if (deny && held(sid, true)) return true;
-            const bool it = sid == who->package || in(who->capabilities, sid, kGroupEnabled) || sid == Sid(15, {2, 2}) ||
-                            (is_any_package(*who) && sid == Sid(15, {2, 1}));
+            const bool it = sid == who->package || in(who->capabilities, sid, kGroupEnabled) || in(who->declared, sid, kGroupEnabled) ||
+                            sid == Sid(15, {2, 2}) || (is_any_package(*who) && sid == Sid(15, {2, 1}));
             named |= it && !deny;
             return it;
         });
@@ -730,11 +730,14 @@ NTSYS(NtCreateLowBoxToken) {
         if (std::count_if(caps.begin(), caps.end(), [&](const SidAndAttributes& y) { return y.sid == x.sid; }) != 1)
             return st::INVALID_PARAMETER;
     }
+    const std::string name = package.text();
+    const Groups declared = chamber_capabilities({name.begin(), name.end()});
     auto t = make_token(token_state(from.get()) & ~0x10ull);
     s = change_identity(*t, [&](Identity& i) {
         i.package = package;
         i.container = container_number(package);
         i.capabilities = caps;
+        i.declared = declared;
         i.set_integrity(0x1000);  // low
         if (!i.default_dacl.empty()) allow(i.default_dacl, 0x10000000, package);  // ntoskrnl 1400c7550
         return st::SUCCESS;
@@ -749,7 +752,8 @@ NTSYS(NtCreateLowBoxToken) {
         std::lock_guard lk(mu);
         if (std::find(objects.begin(), objects.end(), o) == objects.end()) objects.push_back(o);
     }
-    PN_INFO("[token] app container %u, %s with %u capabilities", identity(t->identity)->container, package.text().c_str(), capabilities);
+    PN_INFO("[token] app container %u, %s with %u capabilities and %zu declared", identity(t->identity)->container, name.c_str(),
+            capabilities, declared.size());
     *gp<u64>(c.arg(0)) = handles().insert(t, c.arg32(2) ? c.arg32(2) : 0xF01FF, handle_attributes(c.arg(3)));
     return st::SUCCESS;
 }
@@ -892,6 +896,7 @@ static NTSTATUS change_integrity(const Token& t, Identity& i, u64 sid) {
         i.package = {};
         i.container = 0;
         i.capabilities.clear();
+        i.declared.clear();
     }
     return st::SUCCESS;
 }

@@ -40,7 +40,35 @@ class Session private constructor(private val context: Context) : Link.Listener 
     val windows = Windows(context)
     /** Highest refresh rate reported by the active Android display, updated by MainActivity. */
     @Volatile var displayMaxRefreshRate: Int = 60
+    /** Resolution locked in for the current (or last started) Windows session. */
+    @Volatile var sessionWidth: Int = WIDTH
+        private set
+    @Volatile var sessionHeight: Int = HEIGHT
+        private set
+    /** Whether that session's Windows is as high as what is below Android's bar and the camera, and is shown there. */
+    var belowBars = false
+        private set
     fun targetRefreshRate(): Int = windows.effectiveRefreshRate(displayMaxRefreshRate)
+
+    /** The screen of the Windows that is there, or of the next one: the app's own pages have its place and its units. */
+    fun shape(): Shape {
+        val there = state == State.Running || state == State.Starting || state == State.Closing
+        if (there) return Shape(sessionWidth, sessionHeight, belowBars)
+        val (w, h) = targetResolution()
+        return Shape(w, h, windows.nativeResolution && !windows.extendIntoCutout)
+    }
+
+    /** The size of Windows' screen from the next start on. The display is asked each time: one that folds has two sizes. */
+    fun targetResolution(): Pair<Int, Int> {
+        if (!windows.nativeResolution) return WIDTH to HEIGHT
+        val display = Bars.screen(context)
+        return resolveResolution(
+            extendCutout = windows.extendIntoCutout,
+            physW = display.width,
+            physH = display.height,
+            topInset = display.top,
+        )
+    }
     var state: State = State.Off
         private set
     /** The page that has set what is called here. */
@@ -48,6 +76,8 @@ class Session private constructor(private val context: Context) : Link.Listener 
     var onState: (State) -> Unit = {}
     /** The user has chosen others in Windows. */
     var onNewColors: () -> Unit = {}
+    /** Windows' three keys have come, gone or moved. */
+    var onKeys: () -> Unit = {}
     /** Others who want to know of it: the settings, while they are to be seen. */
     private val watchers = LinkedHashSet<(State) -> Unit>()
     /** On a thread of the link. */
@@ -58,6 +88,16 @@ class Session private constructor(private val context: Context) : Link.Listener 
         private set
 
     private val main = Handler(Looper.getMainLooper())
+    val keys = Keys(main, { frame }) { onKeys() }
+    /** When Windows began to show pictures, until its keys have been seen for the first time; then 0. */
+    private var keyless = 0L
+
+    /** In how many ms it is too long that Windows has shown no keys at all; 0 when it is, -1 when it has shown them. */
+    fun keysMissing(): Long {
+        if (keys.last != null) keyless = 0
+        return if (keyless == 0L) -1 else (keyless + 45_000 - SystemClock.uptimeMillis()).coerceAtLeast(0)
+    }
+
     private var device: Device? = null
     private var sound: Sound? = null
     /** On Sound's thread. */
@@ -71,8 +111,17 @@ class Session private constructor(private val context: Context) : Link.Listener 
     @Volatile var onShareFile: ((hostPath: String) -> Unit)? = null
     @Volatile private var visible = false
     val camera = Camera(context)
+    val microphone = Microphone(context)
+    private val films = Films()
     val wifi = Wifi(context)
+    private val motor = Motor(context, windows.guestVibration)
+    val androidApps = AndroidApps(context, this)
+    /** An Android app was tapped in Windows: its Id there. */
+    var openAndroidApp: (String) -> Unit = {}
+    internal val sensors = PhoneSensors(context, main) { link?.sample(it) }
     private var process: Process? = null
+    @Volatile private var aotProcess: Process? = null
+    @Volatile private var aotSkipped = false
     @Volatile private var bgAotProcess: Process? = null
     private var lastAppInstallStamp: String? = null
     private var appInstallPendingSince: Long = 0L
@@ -110,21 +159,22 @@ class Session private constructor(private val context: Context) : Link.Listener 
         watchers -= watcher
     }
 
-    /** The user was in the settings and Windows is off: coming back from there is not a wish to start it. */
-    var stayOff = false
+    /** The user has opened WinDroid by its icon. */
+    fun opened() {
+        windows.turnedOff = false
+    }
 
     /** Whether there is a view that shows the screen. Windows starts with the first one. */
     fun seen(yes: Boolean) {
-        if (yes) link?.size(WIDTH, HEIGHT) else link?.size(0, 0)
+        if (yes) link?.size(sessionWidth, sessionHeight) else link?.size(0, 0)
         camera.seen(yes)
+        microphone.seen(yes)
         wifi.seen(yes)
         visible = yes
         device?.seen(yes)
         if (!yes) return
-        val stay = stayOff
-        stayOff = false
         when (state) {
-            State.Off -> if (!stay) start()
+            State.Off -> if (!windows.turnedOff) start()
             State.Limited, is State.Choose, is State.Failed -> {}
             // If the user had left while it was started, Android refused it. Without it Android ends all of Windows in the
             // background, for the processor time that its processes take (02-kernel.md, section 5).
@@ -156,7 +206,14 @@ class Session private constructor(private val context: Context) : Link.Listener 
     /** Whether Windows has to shut down for that first. */
     val on get() = state == State.Running || state == State.Starting
 
+    /** Until its processes are waited for, the next Windows would cut this one off while it saves, or run beside it. */
+    private val stillCloses get() = state == State.Closing && process != null
+
     private fun whenOff(what: () -> Unit) {
+        if (stillCloses) {
+            next = what
+            return
+        }
         if (!on) return what()
         next = what
         turnOff()
@@ -249,6 +306,19 @@ class Session private constructor(private val context: Context) : Link.Listener 
         stop()
     }
 
+    /**
+     * Skips the active AOT pre-compilation pass: disables automatic startup/background AOT compilation
+     * (so 32-bit apps run with JIT until the user triggers a manual compile in Settings), stops the
+     * running `--aot` subprocess, and lets startup proceed straight into booting Windows.
+     */
+    fun skipAot() {
+        if ((state as? State.Unpacking)?.work != Windows.Work.COMPILE) return
+        windows.autoCompileAot = false
+        aotSkipped = true
+        aotProcess?.let { p -> runCatching { p.destroy() } }
+        become(State.Starting)
+    }
+
     /** Looks at a file that the user has chosen, before a download or a running Windows is given up for it. */
     fun check(pack: Uri, wrong: (why: String) -> Unit, good: (name: String) -> Unit) {
         Thread({
@@ -295,6 +365,12 @@ class Session private constructor(private val context: Context) : Link.Listener 
     }
 
     fun start() {
+        if (stillCloses) {
+            // Whatever waits already starts Windows as well.
+            if (next == null) next = ::start
+            return
+        }
+        windows.turnedOff = false
         val mine = ++round
         windows.unfit()?.let { return become(State.Failed(it)) }
         if (!windows.packed) {
@@ -327,11 +403,26 @@ class Session private constructor(private val context: Context) : Link.Listener 
                 if (round != mine) return@Thread
                 val forceFullAot = forceAotRebuild
                 forceAotRebuild = false
-                windows.precompileAot(
-                    force = forceFullAot,
-                    started = { p -> main.post { if (round == mine) process = p else p.destroy() } },
-                ) { done, detail, counter ->
-                    later { become(State.Unpacking(Windows.Work.COMPILE, done, amount = detail, counter = counter)) }
+                aotSkipped = false
+                try {
+                    windows.precompileAot(
+                        force = forceFullAot,
+                        started = { p ->
+                            aotProcess = p
+                            if (aotSkipped) {
+                                runCatching { p.destroy() }
+                            } else {
+                                main.post { if (round == mine) process = p else p.destroy() }
+                            }
+                        },
+                        skipped = { aotSkipped },
+                    ) { done, detail, counter ->
+                        later {
+                            if (!aotSkipped) become(State.Unpacking(Windows.Work.COMPILE, done, amount = detail, counter = counter))
+                        }
+                    }
+                } finally {
+                    aotProcess = null
                 }
                 if (round != mine) return@Thread
                 windows.enableWp7FastAppSwitching()
@@ -352,19 +443,24 @@ class Session private constructor(private val context: Context) : Link.Listener 
 
     private fun startKernel() {
         val mine = round
+        val (w, h) = targetResolution()
+        sessionWidth = w
+        sessionHeight = h
+        belowBars = windows.nativeResolution && !windows.extendIntoCutout
         become(State.Starting)
         val socket = "w10m.${android.os.Process.myPid()}.${System.nanoTime()}"
         val p = try {
-            windows.startKernel(socket, WIDTH, HEIGHT, targetRefreshRate())
+            windows.startKernel(socket, w, h, targetRefreshRate())
         } catch (e: java.io.IOException) {
             return fail("$e")
         }
         process = p
         val sound = Sound(context) { h -> visible.also { if (it) onSoundHint(h) } }.also { this.sound = it }
-        link = Link(socket, WIDTH, HEIGHT, this, sound).also { l ->
+        link = Link(socket, w, h, this, sound).also { l ->
             device = Device(context, main, l::tell).apply { seen(visible); start() }
             camera.begin(l::tell)
-            wifi.begin(l::tell)
+            wifi.begin(l::tell, l::sendLine)
+            if (windows.shareSensors && !settingUp) sensors.begin(l::tell)
         }
         windows.checkRemoteImageUpdateInBackground()
         watchSetup(mine)
@@ -391,6 +487,9 @@ class Session private constructor(private val context: Context) : Link.Listener 
         if (busy != settingUp) {
             Log.i(TAG, if (busy) "Windows sets itself up" else "Windows has set itself up")
             settingUp = busy
+            if (!busy) androidApps.soon(5000)
+            onState(state)
+            watchers.toList().forEach { it(state) }
             SessionService.update(context)
             if (!busy && visible && windows.soundComesLater()) Toast.makeText(context, R.string.sound_later, Toast.LENGTH_LONG).show()
         }
@@ -446,10 +545,14 @@ class Session private constructor(private val context: Context) : Link.Listener 
      * About 20 s of it are one service that waits for a modem (UserDataSvc, 02-kernel.md).
      */
     fun turnOff() {
+        if (state == State.Closing) return
         val link = link
         if (state != State.Running || link == null) return stop()
         val mine = round
+        // Now, and not when it has ended: that takes a while, in which Android may end the app.
+        if (next == null) windows.turnedOff = true
         become(State.Closing)
+        sensors.end()
         awake.acquire(CLOSING + 10_000)
         link.turnOff()
         main.postDelayed({
@@ -457,6 +560,18 @@ class Session private constructor(private val context: Context) : Link.Listener 
             Log.w(TAG, "Windows did not end by itself")
             stop()
         }, CLOSING)
+    }
+
+    // Only a power action from Settings should uncover Windows. Image changes and AOT work
+    // have their own progress pages. A confirmation must still refer to the same session.
+    var showFarewell = false
+        private set
+
+    fun confirmPower(current: Link, restart: Boolean): Boolean {
+        if (link !== current || state != State.Running || goesOn || restart && settingUp) return false
+        showFarewell = !settingUp && frame != null
+        if (restart) whenOff(::start) else turnOff()
+        return showFarewell
     }
 
     fun stop() = stop(false)
@@ -477,6 +592,7 @@ class Session private constructor(private val context: Context) : Link.Listener 
             return what()
         }
         SessionService.stop(context)
+        windows.turnedOff = true
         become(State.Off)
     }
 
@@ -488,11 +604,15 @@ class Session private constructor(private val context: Context) : Link.Listener 
         device = null
         camera.end()
         wifi.end()
+        sensors.end()
         link?.close()
         link = null
         sound?.stop()
         sound = null
         frame = null
+        keys.gone()
+        wanted = null
+        showFarewell = false
         settingUp = false
         awake.release()
         process?.let { ending = Thread { windows.end(it, byItself) }.apply { start() } }
@@ -501,6 +621,7 @@ class Session private constructor(private val context: Context) : Link.Listener 
         bgAotProcess = null
         lastAppInstallStamp = null
         appInstallPendingSince = 0L
+        androidApps.soon(0)
     }
 
     /** Triggers `setup.exe install-queue` inside the running Windows session to process queued app installs. */
@@ -511,21 +632,75 @@ class Session private constructor(private val context: Context) : Link.Listener 
         return true
     }
 
+    /**
+     * The app's settings have such keys as well, and the user has swiped those away, or back: Windows' are to follow. Only the shell
+     * can do that, and it does it for a finger. Where Windows itself has hidden them there is nothing to follow.
+     */
+    fun putKeys(away: Boolean) {
+        if (state != State.Running || keys.place == null && !keys.away) return
+        val asked = wanted != null
+        wanted = away
+        if (!asked) follow(3)
+    }
+
+    /** What the user wants of Windows' keys, as long as it is not so. */
+    private var wanted: Boolean? = null
+
+    private fun follow(tries: Int) {
+        val link = link
+        val away = wanted
+        if (link == null || away == null || state != State.Running || tries == 0 || keys.away == away) {
+            wanted = null
+            if (!visible) link?.size(0, 0)
+            return
+        }
+        // Nobody looks at Windows now, and then it does not say what it draws.
+        link.size(sessionWidth, sessionHeight)
+        val unit = shape().unit
+        val x = (sessionWidth / 2 - 56 * unit).toInt() // between two keys
+        val from = if (away) sessionHeight - 24 * unit else sessionHeight - 1f
+        if (away) keys.swiped()
+        for (i in 0..STEPS + 1) main.postDelayed({
+            val y = (from - 150 * unit * minOf(i, STEPS) / STEPS).toInt()
+            link.touch(SystemClock.uptimeMillis(), listOf("0 ${if (i == 0) 'd' else if (i > STEPS) 'u' else 'm'} $x $y"))
+        }, i * 12L)
+        main.postDelayed({ follow(tries - 1) }, 900)
+    }
+
     override fun onFrame(frame: Frame, part: Rect?) {
         val first = this.frame == null
         this.frame = frame
+        keys.drawn(frame, part)
         onNewFrame(frame, part)
         if (first) main.post {
             if (state != State.Starting) return@post
+            keyless = SystemClock.uptimeMillis()
             become(State.Running)
             windows.toStart().forEach { link?.start(it) }
             if (AppInstaller.hasPendingJobs(context)) triggerInstallQueue()
+            // Apps can have come and gone while Windows was off. Not while it still starts its services.
+            androidApps.soon(8000)
         }
     }
 
     override fun onCamera(line: String, memory: java.io.FileDescriptor?) = camera.take(line, memory)
 
+    override fun onMicrophone(line: String, memory: java.io.FileDescriptor?) = microphone.take(line, memory)
+
+    override fun onFilms(memory: java.io.FileDescriptor?) = films.take(memory)
+
     override fun onWifi(line: String) = wifi.take(line)
+
+    override fun onMotor(line: String) = motor.take(line)
+
+    fun setGuestVibration(enabled: Boolean) {
+        windows.guestVibration = enabled
+        motor.setEnabled(enabled)
+    }
+
+    override fun onAndroidApp(id: String) {
+        main.post { openAndroidApp(id) }
+    }
 
     override fun onColors(light: Boolean, accent: Int) {
         main.post {
@@ -536,7 +711,17 @@ class Session private constructor(private val context: Context) : Link.Listener 
         }
     }
 
-    override fun onGone() = camera.gone()
+    override fun onSensors(from: Link, intervals: String) {
+        main.post { if (from === link) sensors.demand(intervals) }
+    }
+
+    override fun onGone(from: Link) {
+        camera.gone()
+        microphone.gone()
+        films.gone()
+        motor.stop()
+        main.post { if (from === link) sensors.disconnected() }
+    }
 
     fun pushClipboardToWindows(text: String) {
         val l = link ?: return
@@ -644,6 +829,29 @@ class Session private constructor(private val context: Context) : Link.Listener 
         /** The phone's screen, whatever the device's is: the system has its pictures and layouts for this one only. */
         const val WIDTH = 1440
         const val HEIGHT = 2560
+
+        /** Upper bound matching `kScreenMost` in `kernel/src/win32k/host.hpp`. */
+        private const val MAX_DIMENSION = 3840
+        private const val MIN_DIMENSION = 640
+
+        /** The size of Windows' screen on a display of that size, upright and aligned to 4 px. */
+        fun resolveResolution(
+            extendCutout: Boolean,
+            physW: Int,
+            physH: Int,
+            topInset: Int,
+        ): Pair<Int, Int> {
+            if (physW <= 0 || physH <= 0) return WIDTH to HEIGHT
+            val portraitW = minOf(physW, physH)
+            val fullH = maxOf(physW, physH)
+            val usableH = if (extendCutout) fullH else (fullH - topInset.coerceAtLeast(0))
+            val w = (portraitW and 3.inv()).coerceIn(MIN_DIMENSION, MAX_DIMENSION)
+            val h = (usableH and 3.inv()).coerceIn(MIN_DIMENSION, MAX_DIMENSION)
+            return w to h
+        }
+
+        /** So many times a finger that is made up moves. */
+        private const val STEPS = 10
 
         /** As long as Windows may take to end, in milliseconds; 21 s were measured. */
         private const val CLOSING = 40_000L

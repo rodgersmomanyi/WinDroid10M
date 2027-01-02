@@ -246,9 +246,9 @@ class ChromiumDockOverlay(
         }
         addView(fullscreenHost, LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
-        setOnApplyWindowInsetsListener { _, insets ->
-            androidSysTop = insets.getInsets(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
-            androidNavBottom = insets.getInsets(WindowInsets.Type.navigationBars() or WindowInsets.Type.ime()).bottom
+        setOnApplyWindowInsetsListener { v, insets ->
+            androidSysTop = maxOf(run.w10m.app.Bars.above(insets), run.w10m.app.Bars.camera(insets))
+            androidNavBottom = maxOf(run.w10m.app.Bars.below(v, insets), run.w10m.app.Bars.keyboard(v, insets))
             syncChromePlacement()
             insets
         }

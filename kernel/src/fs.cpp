@@ -7,13 +7,16 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <bit>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
 
+#include "boot.hpp"
 #include "log.hpp"
 
 namespace pn {
@@ -29,16 +32,17 @@ constexpr Guid made_up(u32 number) { return {0x00, 0x54, 0x4E, 0x50, 0, 0, 0, 0,
 struct Partition {
     const char16_t* name;
     char16_t letter;
+    char16_t alias;
     u64 size;
     Guid id;
 };
 // The ids of three partitions are the same on all phones: the boot configuration and UpdateAPI.dll have them.
 constexpr Partition kLayout[] = {
-    {u"DPP", 0, 8 * kMiB, made_up(1)},
-    {u"EFIESP", 0, 64 * kMiB, {0x0a, 0x04, 0x83, 0x81, 0x44, 0x8b, 0x92, 0x45, 0x92, 0xf7, 0xc6, 0xd9, 0xee, 0x05, 0x60, 0xf7}},
-    {u"MainOS", u'C', 8192 * kMiB, {0xe2, 0x8c, 0x6b, 0xa7, 0x87, 0x01, 0x13, 0x4c, 0x8f, 0xca, 0x86, 0x51, 0xc9, 0xb0, 0x62, 0x0a}},
-    {u"MMOS", 0, 64 * kMiB, {0x57, 0x75, 0xa4, 0x27, 0x43, 0x82, 0x8e, 0x4c, 0x9d, 0x30, 0x84, 0x68, 0x44, 0xc2, 0x9c, 0x52}},
-    {u"Data", 0, 0, made_up(5)}};
+    {u"DPP", 0, 0, 8 * kMiB, made_up(1)},
+    {u"EFIESP", 0, 0, 64 * kMiB, {0x0a, 0x04, 0x83, 0x81, 0x44, 0x8b, 0x92, 0x45, 0x92, 0xf7, 0xc6, 0xd9, 0xee, 0x05, 0x60, 0xf7}},
+    {u"MainOS", u'C', 0, 8192 * kMiB, {0xe2, 0x8c, 0x6b, 0xa7, 0x87, 0x01, 0x13, 0x4c, 0x8f, 0xca, 0x86, 0x51, 0xc9, 0xb0, 0x62, 0x0a}},
+    {u"MMOS", 0, 0, 64 * kMiB, {0x57, 0x75, 0xa4, 0x27, 0x43, 0x82, 0x8e, 0x4c, 0x9d, 0x30, 0x84, 0x68, 0x44, 0xc2, 0x9c, 0x52}},
+    {u"Data", 0, u'U', 0, made_up(5)}};
 
 void fs_init(const std::string& root, bool host_drive) {
     g_root = root;
@@ -51,13 +55,13 @@ void fs_init(const std::string& root, bool host_drive) {
     for (const Partition& p : kLayout) {
         const std::u16string name = p.name, mount = p.letter ? std::u16string{p.letter, u':'} : u"C:\\" + name;
         const u64 size = p.size ? p.size : rest;
-        disk.push_back({p.letter, static_cast<u32>(disk.size() + 1), p.letter ? g_root : g_root + "/" + narrow(name), name, false,
+        disk.push_back({p.letter, p.alias, static_cast<u32>(disk.size() + 1), p.letter ? g_root : g_root + "/" + narrow(name), name, false,
                         p.letter != 0, mount, p.id, at, size});
         at += size;
     }
     g_volumes.insert(g_volumes.begin(), disk.begin(), disk.end());
     if (!host_drive) return;
-    g_volumes.push_back({u'Z', 9, "", u"Android", false, true, u"Z:", made_up(9)});  // has everything, and comes last
+    g_volumes.push_back({u'Z', 0, 9, "", u"Android", false, true, u"Z:", made_up(9)});  // has everything, and comes last
     // Not among the drives where nobody may list it, nor for who gives drives of their own.
     if (access("/", R_OK) != 0 || g_volumes.size() > disk.size() + 1) g_volumes.back().listed = false;
 }
@@ -87,6 +91,7 @@ std::u16string Volume::interface_name() const {
 std::vector<std::u16string> Volume::links() const {
     std::vector<std::u16string> l;
     if (letter) l.push_back(mount);
+    if (alias) l.push_back(std::u16string{alias, u':'});
     l.push_back(name());
     if (size) {
         l.push_back(interface_name());
@@ -100,7 +105,7 @@ const std::vector<Volume>& volumes() { return g_volumes; }
 bool add_drive(const std::string& spec) {
     if (spec.size() < 3 || spec[1] != '=' || spec[0] < 'D' || spec[0] > 'Y' || g_volumes.size() >= 3) return false;
     const char16_t letter = static_cast<char16_t>(spec[0]);
-    Volume v{letter, static_cast<u32>(g_volumes.size() + 6), spec.substr(2), u"", true, true, {letter, u':'}, {}};
+    Volume v{letter, 0, static_cast<u32>(g_volumes.size() + 6), spec.substr(2), u"", true, true, {letter, u':'}, {}};
     v.guid = made_up(v.number);
     if (const size_t at = v.host.find('='); at != std::string::npos) {
         v.label = widen(v.host.substr(at + 1));
@@ -109,7 +114,7 @@ bool add_drive(const std::string& spec) {
     while (v.host.size() > 1 && v.host.back() == '/') v.host.pop_back();
     if (char real[PATH_MAX]; realpath(v.host.c_str(), real)) v.host = real;
     for (Volume& o : g_volumes)
-        if (o.letter == v.letter) return false;
+        if (o.letter == v.letter || o.alias == v.letter) return false;
     g_volumes.push_back(v);
     return true;
 }
@@ -154,9 +159,15 @@ static bool names(const std::u16string& s, const std::u16string& prefix) {
 std::u16string device_path(const std::u16string& path) {
     const std::u16string dos = path.compare(0, 4, u"\\??\\") == 0 ? path.substr(4) : path;
     const Volume* best = nullptr;
-    for (auto& v : g_volumes)
-        if (names(dos, v.mount) && (!best || v.mount.size() > best->mount.size())) best = &v;
-    return best ? best->device() + dos.substr(best->mount.size()) : path;
+    size_t best_len = 0;
+    for (auto& v : g_volumes) {
+        if (names(dos, v.mount) && v.mount.size() > best_len) best = &v, best_len = v.mount.size();
+        if (v.alias) {
+            const std::u16string a{v.alias, u':'};
+            if (names(dos, a) && a.size() > best_len) best = &v, best_len = a.size();
+        }
+    }
+    return best ? best->device() + dos.substr(best_len) : path;
 }
 
 const std::string& fs_root() { return g_root; }
@@ -167,16 +178,74 @@ static std::u16string fold(std::u16string s) {
     return s;
 }
 
-// The names in a directory, for as long as its modification time stands. Most lookups are for
-// files that are not there, and System32 has thousands that are.
-struct Listing {
-    timespec changed{};
-    bool settled = false;  // read long enough after the last change to have it all
+// The names in a directory, until it changes. Most lookups are for files that are not there, and System32 has thousands that
+// are: every process reads them when it starts. So they lie one after the other in one piece of memory, and a table by their
+// hash says where: with strings in a map it took twice as long, and 400 KB more in every process.
+class Listing {
+public:
+    bool stands(const struct stat& dir) const {
+        return settled_ && changed_.tv_sec == dir.st_ctim.tv_sec && changed_.tv_nsec == dir.st_ctim.tv_nsec;
+    }
+    bool read(const char* dir, const struct stat& sb) {
+        timespec now;
+        clock_gettime(CLOCK_REALTIME, &now);
+        changed_ = sb.st_ctim;
+        settled_ = (now.tv_sec - changed_.tv_sec) * 1000000000ll + now.tv_nsec - changed_.tv_nsec > 50000000;
+        text_.clear();
+        table_.clear();
+        DIR* d = opendir(dir);
+        if (!d) return false;
+        size_t count = 0;
+        for (; const dirent* e = readdir(d); ++count) {
+            text_ += e->d_type == DT_LNK || e->d_type == DT_UNKNOWN ? kLink : kNone;
+            text_.append(e->d_name, std::strlen(e->d_name) + 1);
+        }
+        closedir(d);
+        table_.resize(std::bit_ceil(2 * count + 1));  // at least one place stays free: there every search ends
+        for (size_t at = 0; at < text_.size(); at += std::strlen(&text_[at]) + 1) {
+            const u32 hash = hash_of(&text_[++at]);
+            size_t i = hash;
+            while (table_[i & (table_.size() - 1)].at) ++i;
+            table_[i & (table_.size() - 1)] = {hash, static_cast<u32>(at)};
+        }
+        return true;
+    }
+    // comp without regard to case. If two names differ in nothing else, the one that came first. link: it may be one.
+    const char* find(const std::string& comp, bool& link) const {
+        if (table_.empty()) return nullptr;
+        const u32 hash = hash_of(comp.c_str());
+        const std::u16string want = fold(widen(comp));
+        for (size_t i = hash;; ++i) {
+            const Name& n = table_[i & (table_.size() - 1)];
+            if (!n.at) return nullptr;
+            if (n.hash != hash || fold(widen(&text_[n.at])) != want) continue;
+            link |= text_[n.at - 1] == kLink;
+            return &text_[n.at];
+        }
+    }
+
+private:
+    static constexpr char kNone = 'f', kLink = 'l';
     struct Name {
-        std::string text;
-        bool link;  // may be one
+        u32 hash = 0, at = 0;  // where it begins in the text; 0: no name
     };
-    std::unordered_map<std::u16string, Name> names;
+    static u32 hash_of(const char* name) {  // the same for names that are equal without regard to case
+        u32 h = 2166136261;
+        auto add = [&](char16_t c) { h = (h ^ (c >= u'a' && c <= u'z' ? c - 32 : c)) * 16777619; };
+        for (const char* c = name; *c; ++c) {
+            if (static_cast<signed char>(*c) >= 0) {
+                add(static_cast<char16_t>(*c));
+                continue;
+            }
+            for (char16_t w : widen(c)) add(w);
+            break;
+        }
+        return h;
+    }
+    timespec changed_{};    // when the host says so: programs can set the time of modification back, as installers do
+    bool settled_ = false;  // read long enough after the last change to have it all
+    std::string text_;  // for each name a letter that says whether it may be a link, the name, and a 0
+    std::vector<Name> table_;
 };
 static std::mutex g_listings_mu;
 static std::unordered_map<std::string, Listing> g_listings;
@@ -190,32 +259,20 @@ static bool find_entry(const std::string& dir, const std::string& comp, std::str
         link |= S_ISLNK(sb.st_mode);
         return true;
     }
-    if (stat(dir.empty() ? "/" : dir.c_str(), &sb) != 0) return false;
-    std::u16string want = fold(widen(comp));
+    const char* const path = dir.empty() ? "/" : dir.c_str();
+    if (stat(path, &sb) != 0) return false;
     std::lock_guard lk(g_listings_mu);
     if (g_listings.size() > 512) g_listings.clear();
     Listing& l = g_listings[dir];
-    if (!l.settled || l.changed.tv_sec != sb.st_mtim.tv_sec || l.changed.tv_nsec != sb.st_mtim.tv_nsec) {
-        timespec now;
-        clock_gettime(CLOCK_REALTIME, &now);
-        l.changed = sb.st_mtim;
-        l.settled = (now.tv_sec - sb.st_mtim.tv_sec) * 1000000000ll + now.tv_nsec - sb.st_mtim.tv_nsec > 50000000;
-        l.names.clear();
-        DIR* d = opendir(dir.empty() ? "/" : dir.c_str());
-        if (!d) return false;
-        while (dirent* e = readdir(d))
-            l.names.emplace(fold(widen(e->d_name)), Listing::Name{e->d_name, e->d_type == DT_LNK || e->d_type == DT_UNKNOWN});
-        closedir(d);
-    }
-    auto it = l.names.find(want);
-    if (it == l.names.end()) return false;
-    out = it->second.text;
-    link |= it->second.link;
+    if (!l.stands(sb) && !l.read(path, sb)) return false;
+    const char* name = l.find(comp, link);
+    if (!name) return false;
+    out = name;
     return true;
 }
 
 static bool device_name(const std::u16string& name, std::u16string& dev) {
-    static const char16_t* devs[] = {u"NUL", u"CON", u"CONIN$", u"CONOUT$", u"CONERR$", u"Nsi", u"MountPointManager", u"PntSpeaker", u"PntCamera", u"PntAndroid",
+    static const char16_t* devs[] = {u"NUL", u"CON", u"CONIN$", u"CONOUT$", u"CONERR$", u"Nsi", u"MountPointManager", u"PntSpeaker", u"PntMicrophone", u"PntCamera", u"PntVideo", u"PntAndroid",
                                      u"SecMgr", u"WFPDev", u"WfpAle", u"NXTIPSECDevice", u"IPSECDOSPDevice", u"WMIDataDevice", u"NDIS"};
     for (auto* d : devs) {
         if (ieq(name, d)) {
@@ -239,7 +296,7 @@ static bool leads_out(std::string& host) {
     return true;
 }
 
-NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out) {
+NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out, bool allow_res_fallback) {
     out = {};
     std::u16string p = nt_in;
     for (auto& c : p)
@@ -256,7 +313,7 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out) {
     if (starts_with_i(p, u"\\??\\") || starts_with_i(p, u"\\DosDevices\\") || starts_with_i(p, u"\\GLOBAL??\\")) {
         std::u16string rest = p.substr(p.find(u'\\', 1) + 1);
         std::u16string dev;
-        if (names(rest, u"GLOBALROOT")) return resolve_nt_path(rest.substr(10), out);
+        if (names(rest, u"GLOBALROOT")) return resolve_nt_path(rest.substr(10), out, allow_res_fallback);
         if (device_name(rest, dev)) {
             out.device = dev;
             return st::SUCCESS;
@@ -265,8 +322,16 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out) {
             out.device = rest;
             return st::SUCCESS;
         }
-        if (ieq(rest, u"PntRil")) {  // nt/ril.cpp
-            out.device = u"PntRil";
+        if (starts_with_i(rest, u"ROOT#PNTMOTION#")) {  // exact device checked by motion_open()
+            out.device = rest;
+            return st::SUCCESS;
+        }
+        if (ieq(rest, u"PntRil") || ieq(rest, u"WwanProt")) {  // nt/ril.cpp
+            out.device = rest;
+            return st::SUCCESS;
+        }
+        if (ieq(rest, u"ROOT#PNTVIB#0000#{825e8fd3-6467-4a5b-abfb-bb010734ff4d}")) {  // nt/haptics.cpp
+            out.device = u"PntVib";
             return st::SUCCESS;
         }
         if (starts_with_i(rest, u"PIPE\\")) {  // \\.\pipe\name
@@ -281,6 +346,7 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out) {
         for (auto& v : g_volumes) {
             if (drive) {
                 if (v.letter && names(rest, v.mount)) take(v, rest, v.mount.size());
+                else if (v.alias && names(rest, std::u16string{v.alias, u':'})) take(v, rest, 2);
             } else {
                 for (const std::u16string& link : v.links())
                     if (names(rest, link)) take(v, rest, link.size());
@@ -337,12 +403,56 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out) {
     std::string cur = volume->host;
     out.parent_exists = true;
     bool link = false;  // whether there may be one on the way
+    // Windows 10 Mobile only ships _Res_1440x2560 UIX asset DLLs and folders. When running at another
+    // resolution, fall back to the 1440x2560 asset if the exact <W>x<H> resource does not exist on disk.
+    // Only where Windows and its programs are: anybody else's file of such a name is there or it is not.
+    const bool has_assets = allow_res_fallback && !(g_config.screen_w == 1440 && g_config.screen_h == 2560) && volume->letter == u'C' &&
+                            comps.size() > 1 && (ieq(comps[0], u"Windows") || ieq(comps[0], u"Programs"));
+    auto res_fallback = [](const std::string& name, bool last, std::string& alt) -> bool {
+        auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
+        auto parse_wxh = [&](size_t start, size_t end) -> bool {
+            size_t x = name.npos;
+            for (size_t idx = start; idx < end; ++idx) {
+                if (name[idx] == 'x' || name[idx] == 'X') { x = idx; break; }
+            }
+            if (x == name.npos) return false;
+            size_t wn = x - start, hn = end - (x + 1);
+            if (wn < 3 || wn > 4 || hn < 3 || hn > 4) return false;
+            for (size_t idx = start; idx < x; ++idx) if (!is_digit(name[idx])) return false;
+            for (size_t idx = x + 1; idx < end; ++idx) if (!is_digit(name[idx])) return false;
+            return name.substr(start, end - start) != "1440x2560";
+        };
+        auto ends_dll = [&](const std::string& s) {
+            if (s.size() < 4) return false;
+            std::string tail = s.substr(s.size() - 4);
+            for (char& c : tail) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+            return tail == ".dll";
+        };
+        if (!last && parse_wxh(0, name.size())) {
+            alt = "1440x2560";
+            return true;
+        }
+        if (last && ends_dll(name)) {
+            size_t end = name.size() - 4;
+            for (size_t start = end > 9 ? end - 9 : 0; start < end; ++start) {
+                if (parse_wxh(start, end)) {
+                    alt = name.substr(0, start) + "1440x2560" + name.substr(end);
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
     for (size_t k = 0; k < comps.size(); ++k) {
         std::string name = narrow(comps[k]);
         std::string real;
+        std::string alt;
         std::string dir = cur.empty() ? "/" : cur;
         bool last = k + 1 == comps.size();
         if (find_entry(dir == "/" ? "" : cur, name, real, link)) {
+            cur = cur + "/" + real;
+        } else if (has_assets && res_fallback(name, last, alt) && find_entry(dir == "/" ? "" : cur, alt, real, link)) {
+            PN_INFO("[fs] res fallback %s -> %s", name.c_str(), real.c_str());
             cur = cur + "/" + real;
         } else {
             if (!last) {

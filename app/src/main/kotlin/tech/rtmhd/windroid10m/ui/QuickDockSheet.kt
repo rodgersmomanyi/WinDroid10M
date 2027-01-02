@@ -120,9 +120,9 @@ class QuickDockSheet(
         })
 
         addView(panel, LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        setOnApplyWindowInsetsListener { _, insets ->
-            val top = insets.getInsets(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
-            val bottom = insets.getInsets(WindowInsets.Type.navigationBars()).bottom
+        setOnApplyWindowInsetsListener { v, insets ->
+            val top = maxOf(run.w10m.app.Bars.above(insets), run.w10m.app.Bars.camera(insets))
+            val bottom = run.w10m.app.Bars.below(v, insets)
             val pad = dp(16)
             panel.setPadding(pad, top + dp(10), pad, bottom + dp(14))
             insets

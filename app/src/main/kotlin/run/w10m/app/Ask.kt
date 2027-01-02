@@ -12,8 +12,6 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.view.WindowInsets
-import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.view.animation.PathInterpolator
 import android.widget.EditText
@@ -142,7 +140,7 @@ class AskText(
             addView(look.pair(ok, cancel), look.full(20))
         }
         presentAskDialog(this, activity, look, box)
-        window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        window?.run { setSoftInputMode(attributes.softInputMode or WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE) } // and what Bars.under has set
         input.requestFocus()
     }
 }
@@ -161,28 +159,22 @@ private fun presentAskDialog(dialog: Dialog, activity: Activity, look: Look, box
     val window = dialog.window ?: return
     window.setLayout(MATCH_PARENT, MATCH_PARENT)
     window.setBackgroundDrawable(ColorDrawable(look.back and 0xFFFFFF or (0x99 shl 24)))
-    window.setDecorFitsSystemWindows(false)
+    Bars.under(window)
     window.statusBarColor = Color.TRANSPARENT
     window.navigationBarColor = Color.TRANSPARENT
-    window.isNavigationBarContrastEnforced = false
 
     dialog.setContentView(FrameLayout(activity).apply {
         if (dismissOutside) setOnClickListener { dialog.cancel() }
         setOnApplyWindowInsetsListener { v, insets ->
-            val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
-            v.setPadding(0, bars.top, 0, bars.bottom)
+            v.setPadding(0, maxOf(Bars.above(insets), Bars.camera(insets)), 0, maxOf(Bars.below(v, insets), Bars.keyboard(v, insets)))
             insets
         }
-        addView(box, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER))
+        addView(box, FrameLayout.LayoutParams(look.wide, WRAP_CONTENT, Gravity.CENTER)) // as wide as Windows' screen
     })
 
     // The bars that the page has hidden stay hidden, and those that are there keep their colour.
-    window.insetsController?.apply {
-        systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        Look.dress(this, look.colors.light)
-        val now = activity.window.decorView.rootWindowInsets ?: return@apply
-        for (bar in listOf(WindowInsets.Type.statusBars(), WindowInsets.Type.navigationBars())) if (!now.isVisible(bar)) hide(bar)
-    }
+    Bars.dress(window, look.colors.light)
+    Bars.hideAs(activity.window, window)
 
     box.alpha = 0f
     box.scaleX = 1.05f

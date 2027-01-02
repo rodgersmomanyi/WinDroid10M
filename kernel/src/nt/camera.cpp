@@ -343,26 +343,15 @@ std::u16string interface_key(const std::u16string& path) {
 void camera_registry() {
     if (access(path_on_c(u"\\Windows\\System32\\" + std::u16string(camera_source::kFile)).c_str(), F_OK) != 0) return;
     if (!cameras().on_the_drive.exchange(1)) cameras().changed.notify_all();
-    auto key = [](const std::u16string& path) {  // with those above it
-        std::shared_ptr<RegNode> n;
-        bool made;
-        for (size_t end = path.find(u'\\', std::size(u"\\REGISTRY\\MACHINE\\") - 1);; end = path.find(u'\\', end + 1)) {
-            if (!nt_success(reg_create(path.substr(0, end), 0, u"", n, made))) return std::shared_ptr<RegNode>();
-            if (end == path.npos) return n;
-        }
-    };
-    auto set = [](const std::shared_ptr<RegNode>& n, const std::u16string& name, const std::u16string& s, u32 type = reg::REG_SZ) {
-        if (n) reg_set_value(*n, name, type, reinterpret_cast<const u8*>(s.c_str()), s.size() * 2 + 2);
-    };
     // 32-bit programs, Windows' own Camera among them, look for classes and settings in a part of the registry of their own.
     // The path is the same there: wow64.dll makes SysArm32 of System32.
     const bool arm32 = access(path_on_c(u"\\Windows\\SysArm32\\" + std::u16string(camera_source::kFile)).c_str(), F_OK) == 0;
     const std::u16string software = u"\\REGISTRY\\MACHINE\\SOFTWARE\\", node = u"WowAA32Node\\";
     for (const std::u16string& part : {std::u16string(), node}) {
         if (!part.empty() && !arm32) break;
-        const auto cls = key(software + u"Classes\\" + part + u"CLSID\\" + camera_source::kClass + u"\\InprocServer32");
-        set(cls, u"", u"%SystemRoot%\\System32\\" + std::u16string(camera_source::kFile), reg::REG_EXPAND_SZ);
-        set(cls, u"ThreadingModel", u"Both");
+        const auto cls = reg_make(software + u"Classes\\" + part + u"CLSID\\" + camera_source::kClass + u"\\InprocServer32");
+        reg_set_text(cls, u"", u"%SystemRoot%\\System32\\" + std::u16string(camera_source::kFile), reg::REG_EXPAND_SZ);
+        reg_set_text(cls, u"ThreadingModel", u"Both");
     }
     // Media Foundation takes our source in the program itself and not through the service FrameServer, which would be one
     // more process and one more copy of each picture, and in which our source does not work. The phone's
@@ -371,13 +360,13 @@ void camera_registry() {
     const u32 no = 0;
     for (const std::u16string& part : {std::u16string(), node}) {
         if (!part.empty() && !arm32) break;
-        const auto mf = key(software + part + u"Microsoft\\Windows Media Foundation\\Platform");
+        const auto mf = reg_make(software + part + u"Microsoft\\Windows Media Foundation\\Platform");
         if (mf) reg_set_value(*mf, u"EnableFrameServerMode", reg::REG_DWORD, reinterpret_cast<const u8*>(&no), sizeof no);
     }
     for (u32 n = 0; n < kMostCameras; ++n) {
-        const auto k = key(interface_key(interface_of(n)));
-        set(k, u"CustomCaptureSourceClsid", camera_source::kClass);
-        set(k, u"FriendlyName", kNames[n]);
+        const auto k = reg_make(interface_key(interface_of(n)));
+        reg_set_text(k, u"CustomCaptureSourceClsid", camera_source::kClass);
+        reg_set_text(k, u"FriendlyName", kNames[n]);
     }
 }
 

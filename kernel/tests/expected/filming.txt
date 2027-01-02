@@ -1,0 +1,20 @@
+30 pictures of 1920 x 1080: 0, 0, an encoder: 0
+  the phone's encoder, the parameter sets are there
+  one to begin at: 0
+  begun: 0, not taken: 0, the end: 0
+  in the file: 0, 1920 x 1080; to begin at: 0 10 15 25
+  30 pieces, at another time: 0, of another picture: 0
+12 pictures of 1000 x 600: 0, 0, an encoder: 0
+  the phone's encoder, the parameter sets are there
+  rows with gaps: 1
+  begun: 0, not taken: 0, the end: 0
+  in the file: 0, 1920 x 1080; to begin at: 0 10
+  12 pieces, at another time: 0, of another picture: 0
+[exit 0]
+--- refused
+8 pictures of 1920 x 1080: 0, 0, an encoder: 0
+  another encoder, the parameter sets are there
+  begun: 0, not taken: 0, the end: 0
+  in the file: 0, 1920 x 1080; to begin at: 0
+  8 pieces, at another time: 0, of another picture: 0
+[exit 0]

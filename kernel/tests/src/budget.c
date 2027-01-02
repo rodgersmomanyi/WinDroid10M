@@ -2,6 +2,7 @@
 // but not one of whose package something runs. Without such an app a few more start, one more after a while, then none. run.sh
 // sets POCKETNT_PROCESSES to 8. The host is one of them, this program is not.
 // With "keep": no limit for the processes, but of the suspended apps two stay (POCKETNT_SUSPENDED).
+// With "memory": no limit and no cap; what the phone says about its memory is in a file that this program writes (POCKETNT_MEMINFO).
 // With "front": the app that was in front last, and may wait for what the one in front now brings it, ends after all others,
 // and only before a start would be refused.
 // With "wait": a start waits for a place; a helper that is idle ends for it; one of Windows' own tasks gets no place that
@@ -23,6 +24,8 @@ IMPORT u32 WaitForSingleObject(HANDLE, u32);
 IMPORT int CloseHandle(HANDLE);
 IMPORT void Sleep(u32);
 IMPORT u32 GetTickCount(void);
+IMPORT HANDLE CreateFileW(const u16*, u32, u32, void*, u32, u32, HANDLE);
+IMPORT u32 SetFilePointer(HANDLE, i32, i32*, u32);
 IMPORT int CopyFileW(const u16*, const u16*, int);
 IMPORT int DeleteFileW(const u16*);
 IMPORT i32 NtCreateJobObject(HANDLE*, u32, void*);
@@ -146,6 +149,63 @@ static void keep(void) {
     ExitProcess(0);
 }
 
+// All suspended apps stay until less than a tenth of the phone's memory is left (at least 512 MB, at most 1.5 GB), or less than
+// a third and less than a fifth of the swap. Then the one suspended the longest goes, and the next one 3 s later if it is still
+// so; never the one that was in front last.
+static void phone_has_swap(u32 total, u32 available, u32 swap, u32 swap_free) {  // in MB. Always as many characters, so that nobody reads half of it
+    static HANDLE file;
+    static const char form[] = "MemTotal:       ????????? kB\nMemFree:            10240 kB\nMemAvailable:   ????????? kB\n"
+                               "SwapCached:             0 kB\nSwapTotal:      ????????? kB\nSwapFree:       ????????? kB\n";
+    char text[sizeof form];
+    u32 of[4] = {total * 1024, available * 1024, swap * 1024, swap_free * 1024}, done;
+    if (!file) file = CreateFileW(L"C:\\t\\meminfo.txt", 0x40000000, 7, 0, 2, 0, 0);
+    memcpy(text, form, sizeof form);
+    for (int i = sizeof form - 1, k = 3; k >= 0; --k) {
+        while (text[i] != '?') --i;
+        for (; text[i] == '?'; --i, of[k] /= 10) text[i] = (char)('0' + of[k] % 10);
+    }
+    SetFilePointer(file, 0, 0, 0);
+    WriteFile(file, text, sizeof form - 1, &done, 0);
+}
+static void phone_has(u32 total, u32 available) { phone_has_swap(total, available, 0, 0); }
+static void memory(void) {
+    enum { Older, Two, Newer, Last, Awake, N };
+    App all[N];
+    phone_has(8000, 800);
+    all[Older] = start_app("the older", 1, L" sleep", 0);
+    all[Two] = start_app("the one of two", 2, L" sleep", 0);
+    all[Newer] = start_app("the newer", 1, L" sleep", 0);
+    all[Last] = start_app("the one in front last", 1, L" sleep", 0);
+    all[Awake] = start_app("the one awake", 1, L" sleep", 0);
+    in_front(&all[Last], 1), in_front(&all[Last], 0);
+    freeze(&all[Last], 1), freeze(&all[Older], 1), freeze(&all[Two], 1), freeze(&all[Newer], 1);
+    Sleep(2500);
+    look("800 MB of 8000", all, N);
+    phone_has(4000, 512), Sleep(1500);
+    look("512 MB of 4000", all, N);
+    phone_has(24000, 1536), Sleep(1500);
+    look("1536 MB of 24000", all, N);
+    phone_has_swap(9000, 2999, 4000, 800), Sleep(1500);
+    look("800 MB of 4000 of the swap", all, N);
+    phone_has_swap(9000, 3000, 4000, 10), Sleep(1500);
+    look("10 MB of it, but 3000 MB of 9000", all, N);
+    phone_has(8000, 799);
+    say("799 MB of 8000: %x\n", WaitForSingleObject(all[Older].p[0].process, 5000));
+    Sleep(1500);
+    look("no other at once", all, N);
+    say("it did not help: %x\n", WaitForSingleObject(all[Two].p[0].process, 5000));
+    phone_has(8000, 800), Sleep(4500);
+    look("it did", all, N);
+    phone_has_swap(9000, 2999, 4000, 799);
+    say("799 MB of 4000 of the swap, 2999 MB of 9000: %x\n", WaitForSingleObject(all[Newer].p[0].process, 5000));
+    phone_has(4000, 511), Sleep(4500);
+    look("nothing is left but who was in front last", all, N);
+    for (int i = 0; i < N; ++i)
+        for (int k = 0; k < 2; ++k)
+            if (all[i].p[k].process) TerminateProcess(all[i].p[k].process, 0);
+    ExitProcess(0);
+}
+
 static void front(void) {
     enum { Caller, Before, Never, Picker, Awake };
     App all[20];
@@ -216,6 +276,7 @@ void start(void) {
         if (c[1] == 'n' && c[2] == 'a') Sleep(3000), ExitProcess(0);
         if (c[1] == 'c' && c[2] == 'a') canary();
         if (c[1] == 'k' && c[2] == 'e') keep();
+        if (c[1] == 'm' && c[2] == 'e') memory();
         if (c[1] == 'f' && c[2] == 'r') front();
         if (c[1] == 'w' && c[2] == 'a') waiting();
     }

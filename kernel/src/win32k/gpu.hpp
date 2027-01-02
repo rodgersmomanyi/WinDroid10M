@@ -11,6 +11,8 @@ NTSTATUS gpu_escape(::gpu::Escape& e);
 bool is_start();
 // Whether a program may be told of the GPU's driver now. Starts the Vulkan process if there is none.
 bool gpu_fit();
+// Whether this process draws with it, and not with WARP (dxgk.cpp).
+bool draws_on_gpu();
 // The one line in the log that says what draws Start: "[start] drawn by GPU <name>" or "[start] drawn by WARP, because ...".
 // `why`: a reason of the caller's; without one, that of the session.
 void start_uses_warp(const char* why = nullptr);

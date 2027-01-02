@@ -12,6 +12,14 @@ static void make(u16* at, u32 value) {  // movs r0, #value; bx lr
 }
 static u32 run(void* at) { return ((Function)((u32)at | 1))(); }
 
+// In the program's own file, whose translation is kept on the drive: a function at the end of a page and the constant that it
+// loads at the start of the next one, with another function behind it. No page is marked as code because of a constant.
+extern char far_constant[], far_function[];  // the linker sets the lowest bit of every address in .text
+u32 loads_constant(void);
+__asm__(".section .text$far,\"xr\"\n .p2align 12\n .space 4088\n .globl loads_constant\n .thumb_func\nloads_constant:\n"
+        " ldr.w r0, far_constant\n bx lr\n nop\n .globl far_constant\nfar_constant:\n .long 1\n"
+        " .space 60\n .globl far_function\nfar_function:\n movs r0, #1\n bx lr\n .p2align 12\n .text\n");
+
 static u16* volatile shared;
 static volatile u32 stop, wrong;
 static volatile u32 now[3];  // one for each: a thread that lost its processor may come late, but it has to come
@@ -44,6 +52,24 @@ void start(void) {
         sum += run(code) == i;
     }
     say("changed under another protection: %d of 100\n", sum);
+
+    u32* constant = (u32*)((u32)far_constant & ~1u);
+    u16* function = (u16*)((u32)far_function & ~1u);
+    sum = 0;
+    for (u32 i = 0; i < 1000; ++i) sum += loads_constant() + run(function);
+    say("in the file: %d\n", sum);
+    u32 constants = 0, functions = 0, others = 0;
+    for (u32 i = 0; i < 100; ++i) {
+        VirtualProtect(constant, 4096, 0x40, &old);
+        *constant = i;
+        make(function, i);
+        VirtualProtect(constant, 4096, old, &old);
+        FlushInstructionCache(self, constant, 4096);
+        constants += loads_constant() == i;
+        functions += run(function) == i;
+        others += run(code) == 99;
+    }
+    say("changed there: constants %d of 100, functions %d, others as before %d\n", constants, functions, others);
 
     VirtualFree(code, 0, 0x8000);
     u16* again = VirtualAlloc(code, 0x2000, 0x3000, 0x40);

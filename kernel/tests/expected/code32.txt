@@ -1,6 +1,8 @@
 made: 1
 changed: 2
 changed under another protection: 100 of 100
+in the file: 2000
+changed there: constants 100 of 100, functions 100, others as before 100
 another memory there: 77
 decommitted between: 78
 changed while others run it: 200 200 200, backwards 0 times

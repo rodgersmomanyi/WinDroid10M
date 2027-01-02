@@ -46,7 +46,7 @@ static std::shared_ptr<Thread> thread_of(Call& c, u64 h, NTSTATUS& s) {
 // What the phone accounts for a process: the same for this one and others.
 static NTSTATUS query_usage(int host_pid, u32 cls, u64 buf, u32 len, u32* ret) {
     HostProcess h;
-    if (host_pid) host_process(host_pid, h, false);
+    if (host_pid && cls != 1 && cls != 0x13) host_process(host_pid, h, false);
     switch (cls) {
         case 1: {  // ProcessQuotaLimits (EX): {two pools, the least and most working set, page file, time, ...}. No limits
             // are set here; the working set is what every Windows process starts with.
@@ -428,18 +428,22 @@ NTSYS(NtQueryInformationThread) {
         }
         case 1: {  // ThreadTimes {created, exited, kernel, user}
             u64 v[4] = {};
-            HostProcess h;
-            host_process(th->remote ? th->remote->host_pid : getpid(), h, true);
-            for (const HostThread& t : h.threads)
-                if (t.tid == th->tid) v[0] = t.created, v[2] = t.kernel, v[3] = t.user;
+            HostThread t;
+            if (host_thread(th->remote ? th->remote->host_pid : getpid(), th->tid, t))
+                v[0] = t.created, v[2] = t.kernel, v[3] = t.user;
             return put_fixed(buf, len, ret, v);
         }
         case 0x17: {  // ThreadCycleTime {accumulated, current}
             u64 v[2] = {};
-            HostProcess h;
-            host_process(th->remote ? th->remote->host_pid : getpid(), h, true);
-            for (const HostThread& t : h.threads)
-                if (t.tid == th->tid) v[0] = (t.kernel + t.user) * 200;
+            if (!th->remote && c.th && th->tid == c.th->tid) {
+                timespec ts{};
+                if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0)
+                    v[0] = (static_cast<u64>(ts.tv_sec) * 1'000'000'000ull + static_cast<u64>(ts.tv_nsec)) * 2;
+            } else {
+                HostThread t;
+                if (host_thread(th->remote ? th->remote->host_pid : getpid(), th->tid, t))
+                    v[0] = (t.kernel + t.user) * 200;
+            }
             return put_fixed(buf, len, ret, v);
         }
         case 9: return put_fixed<u64>(buf, len, ret, th->start);  // ThreadQuerySetWin32StartAddress

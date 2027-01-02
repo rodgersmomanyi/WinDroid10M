@@ -18,8 +18,14 @@ NTSTATUS wifi_read(Call& c, const std::shared_ptr<File>& f, u64 buf, u32 len);
 // has the registry (wifi_init).
 bool has_wifi_adapter();
 void wifi_init();
+// Whether the Wi-Fi interface is down for the moment in which WlanSvc joins. Otherwise it is as Android's.
+bool wifi_down();
+// Whether Android's network is behind the other adapter although it is Wi-Fi, because WlanSvc has not joined it.
+bool wifi_apart();
 
-// For the session's host: the line W (phone.hpp). The caller has the user lock.
+// For the session's host: the lines W and N (phone.hpp). The caller of the first has the user lock.
 bool wifi_line(const char* text);
+void wifi_new_network(const char* before, const char* now);  // what follows the N
+void wifi_host_init();
 
 }  // namespace pn

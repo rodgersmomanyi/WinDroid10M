@@ -17,6 +17,7 @@ struct BootConfig {
     u32 build = 0;  // of the installed Windows, from its ntdll.dll
     u32 cpus = 1;
     i32 screen_w = 1280, screen_h = 800;  // the display win32k draws on
+    u32 refresh_rate = 60;                // that it is refreshed so often in a second (POCKETNT_REFRESH_RATE, 30 to 240)
     // --boot: the phone starts as it does by itself. wininit.exe runs, the registry's own list of services counts, and
     // nobody waits for services on a program's behalf.
     bool phone_boot = false;
@@ -39,6 +40,9 @@ std::vector<u8> default_activation_context(const std::u16string& program, u64 ba
 std::shared_ptr<Section> open_image_section(const std::u16string& nt_path, NTSTATUS& status);
 u64 system_time_100ns();
 u64 interrupt_time_100ns();
+// The system time at the phone's start: to the bit the same in the whole session until the phone's clock is set. Programs compare
+// the times that processes were started at (Windows.System.Diagnostics finds the program itself so).
+u64 boot_time_100ns();
 // In the session's host: keeps the time that programs read from memory. busy: something is going on.
 [[noreturn]] void keep_time(const std::atomic<bool>& busy);
 

@@ -1,5 +1,6 @@
 // ALPC ports (nt/alpc.cpp).
 #pragma once
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -41,7 +42,9 @@ NTSTATUS alpc_connect(Call& c, u64 out, const std::u16string& name, u64 port_att
 // lpc: the client gets its answer with alpc_complete(), and the port is its own context if it has none.
 NTSTATUS alpc_accept(u64 out, u64 port_attrs, u64 context, u64 msg, u64 attrs, bool accept, bool lpc, bool narrow = false);
 NTSTATUS alpc_complete(u64 h);
-NTSTATUS alpc_exchange(Call& c, u64 h, u32 flags, u64 send, u64 send_attrs, u64 recv, u64 len_ptr, u64 recv_attrs, u64 timeout);
+// numbered: called when `send` and `send_attrs` have the message's number, before the wait for an answer.
+NTSTATUS alpc_exchange(Call& c, u64 h, u32 flags, u64 send, u64 send_attrs, u64 recv, u64 len_ptr, u64 recv_attrs, u64 timeout,
+                       const std::function<void()>& numbered = {});
 NTSTATUS alpc_impersonate(Call& c);  // (PortHandle, Message, ...)
 u32 alpc_max_message(u64 h);         // the longest message the port's server takes
 NTSTATUS lpc_connect(Call& c, const std::u16string& name);  // NtConnectPort, but for csrss's port

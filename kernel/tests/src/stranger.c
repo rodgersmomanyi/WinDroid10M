@@ -4,6 +4,7 @@
 #include "sockets.h"
 
 #define OTHER IP(192, 0, 2, 2)
+IMPORT u16* GetCommandLineW(void);
 enum { SECONDS = 12, WAITING = 5 };
 
 static SOCKET waiting(int family, int type, u16 port) {
@@ -17,11 +18,43 @@ static SOCKET waiting(int family, int type, u16 port) {
     return s;
 }
 
+// A network with IPv6 addresses and no way out for them: which address of a name Windows would try first (src/nt/addrsort.cpp).
+static void first(const char* when, const Address6* v6, const Address* v4) {
+    struct { u32 count; struct { const void* address; i32 length; } a[2]; } list = {2, {{v4, sizeof *v4}, {v6, sizeof *v6}}};
+    u32 n = 0;
+    SOCKET s = socket(V6, DATAGRAM, 0);
+    const int r = WSAIoctl(s, 0xC8000019, &list, sizeof list, &list, sizeof list, &n, 0, 0);
+    say("%s: %d, first %s\n", when, r, list.a[0].address == v6 ? "IPv6" : "IPv4");
+    closesocket(s);
+}
+static void silent(void) {
+    Address v4 = {V4, swap(6000), OTHER};
+    Address6 dead = {V6, swap(6000)}, there = {V6, swap(6000)};
+    static const u8 net[] = {0x20, 1, 0x0D, 0xB8};
+    for (int i = 0; i < 4; ++i) dead.ip[i] = there.ip[i] = net[i];
+    dead.ip[4] = 0xDE, dead.ip[5] = 0xAD, dead.ip[15] = 1, there.ip[15] = 2;
+    first("a name with both addresses", &dead, &v4);
+    SOCKET s = socket(V6, STREAM, 0);
+    const u32 from = GetTickCount();
+    const int r = connect(s, &dead, sizeof dead), error = r ? WSAGetLastError() : 0;
+    const u32 took = GetTickCount() - from;
+    say("a connection over IPv6 without an answer: error %d, %s\n", error, took < 10000 ? "too soon" : took < 25000 ? "as late as in Windows" : "too late");
+    closesocket(s);
+    first("after that", &dead, &v4);
+    s = socket(V6, STREAM, 0);
+    say("one to the other device: %s\n", connect(s, &there, sizeof there) == 0 ? "made" : "refused");
+    closesocket(s);
+    first("after that", &dead, &v4);
+}
+
 void start(void) {
     static u8 data[1024];
     static char got[WAITING][200];
     static const char* const names[WAITING] = {"connections, IPv4", "connections, IPv6", "datagrams, IPv4", "datagrams, IPv6", "datagrams at a socket that has asked port 5000"};
     WSAStartup(0x202, data);
+    const u16* line = GetCommandLineW();
+    while (*line) ++line;
+    if (line[-1] == '6') silent(), ExitProcess(0);
     SOCKET s[WAITING] = {waiting(V4, STREAM, 4000), waiting(V6, STREAM, 4001), waiting(V4, DATAGRAM, 4002), waiting(V6, DATAGRAM, 4003), waiting(V4, DATAGRAM, 4004)};
     Address other = {V4, swap(5000), OTHER};
     if (sendto(s[4], "question", 8, 0, &other, sizeof other) != 8) say("sendto: error %d\n", WSAGetLastError());

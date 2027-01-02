@@ -15,4 +15,10 @@ off in Android: 0 0 0
   news: 1, 7, for radio 1: 1, 1
   news: 1, 7, for radio 2: 1, 1
 on again: 1 1 1
+  news: 1, 7, for radio 0: 1, 0
+  news: 1, 7, for radio 1: 1, 0
+  news: 1, 7, for radio 2: 1, 0
+  news: 1, 7, for radio 1: 1, 1
+  news: 1, 7, for radio 1: 1, 0
+on by itself: 0 0 0
 [exit 0]

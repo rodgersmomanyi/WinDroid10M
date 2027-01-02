@@ -633,6 +633,9 @@ NTSTATUS connect_to(const Io& io, const std::shared_ptr<Endpoint>& ep, u64 addre
         if (!begun) {
             begun = true;
             ep->connect_status = 0;
+            // Windows gives up after 21 s, Linux after 127, and WinHTTP waits 60 for all addresses of a name together: with the
+            // first one silent it never came to the second. This is 15 s, from Linux 6.5 on 19.
+            if (const int again = 3; ep->stream()) setsockopt(ep->fd, IPPROTO_TCP, TCP_SYNCNT, &again, sizeof again);
             if (offline(&a) || ::connect(ep->fd, reinterpret_cast<sockaddr*>(&a), len) != 0) {
                 if (errno == EINPROGRESS) {
                     ep->connecting = true;
@@ -649,6 +652,7 @@ NTSTATUS connect_to(const Io& io, const std::shared_ptr<Endpoint>& ep, u64 addre
         ep->connecting = false;
         ep->silenced &= ~(EV_CONNECT | EV_CONNECT_FAIL);
         s = net_status(e);
+        if (ep->stream()) connection_ended(a, e);
         if (e) {
             PN_INFO("[net] connect to %s: %s", address_text(a).c_str(), strerror(e));
             ep->connect_status = s;

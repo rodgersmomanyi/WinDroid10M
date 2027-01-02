@@ -200,7 +200,7 @@ RTL_USER_PROCESS_PARAMETERS 到 0x3F0 为止（总长 0x410，26100 为 0x448）
 | 服务 | 以前 | 现在 |
 |---|---|---|
 | `NtNotifyChangeKey`、`NtNotifyChangeMultipleKeys` | 回答“等待中”，永远不通知 | 见下一节 |
-| `NtFlushProcessWriteBuffers` | 只有调用线程自己过了内存屏障 | `membarrier`，进程的所有线程都过。.NET 的垃圾回收依赖它。没有见过它出错，也没能写出能看出差别的测试：进入内核的时间比写缓冲排空长得多 |
+| `NtFlushProcessWriteBuffers` | 只有调用线程自己过了内存屏障 | `membarrier`，进程的所有线程都过。.NET 的垃圾回收依赖它。Android 8、9 不许应用调用它，Linux 4.14 之前也没有它：这时用信号打断每个正在运行程序的线程，让它在信号处理函数里过屏障（`barrier_in_all`）。测试 `barrier`（一把锁，其中一个线程拿锁时自己不过屏障）：3,000,000 轮里，用信号时一次也没有出错，不调用时出错 57 到 111 次【实测，Android 9】 |
 | `NtSetDefaultLocale`、`NtSetDefaultUILanguage` | 忘掉 | 写进注册表，查询从那里读（nt/locale.cpp）；0 使“待定”的显示语言生效。镜像里只有英语的界面资源，其它 15 种语言只有输入法文件 |
 | WNF 状态 | 重启后全部为空；名字从 1 重新编号，经纪服务保存的名字可能再发给别人 | 名字里第 10 位表示内容要保留（镜像自带 80 个），生存期 1 的名字本身也保留；都在 `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Notifications`，键 `Data` 里是 {序号, 内容} |
 | `FSCTL_REQUEST_OPLOCK`（0x90240） | 拒绝 | 见“机会锁” |
@@ -354,14 +354,28 @@ Windows 自己知道谁在等：资源管理器对它们用 `UiFrozenDNK`、`UiP
 
 win32k 的前台窗口在手机外壳里用不上，不能拿来判断。
 
-**挂起的应用最多留几个（`POCKETNT_SUSPENDED=n`）**。不限进程数时，Windows 把打开过的每个应用都挂起留着，内存小的手机上 Android 会因此结束整个 App。设了它，宿主每秒看一次：挂起满 1 秒的应用多于 n 个，就结束挂起最久的，直到剩 n 个。
-选谁、怎么结束、哪些例外，都和上面的预算是同一段代码；它从不拒绝启动，和 `POCKETNT_PROCESSES` 互不影响。不设或 0：全部留着。
+**手机内存不足时**（不设 `POCKETNT_SUSPENDED` 或设为 0；App 传的就是 0）。不限进程数时，Windows 把打开过的每个应用都挂起留着，内存小的手机上 Android 会因此结束整个 App。所以宿主每秒看一次 `/proc/meminfo`。两种情况算内存不足：
+
+- `MemAvailable` 不到手机内存的十分之一（这条线最低 512 MB，最高 1.5 GB）；
+- 交换区剩余不到五分之一，而且 `MemAvailable` 不到手机内存的三分之一。
+
+这时结束挂起最久的应用。下一个最早在 3 秒以后，要等没有进程正在结束，而且内存仍然不够：应用占的内存在它结束后过一会儿才空出来。
+
+- 选谁、怎么结束、哪些例外，都和上面的预算是同一段代码。所以这些会留下：刚才在前台的应用；在后台播放的，因为 Windows 不挂起它；挂起不到 1 秒的。它从不拒绝启动，和 `POCKETNT_PROCESSES` 互不影响。
+- 别的 Android 应用也会让 `MemAvailable` 下降。这时我们挂起的应用就像 Android 自己的缓存进程一样结束，每 3 秒一个；留下的是 Windows 本身、前台的应用和它之前的那一个。
+- App 可以读 `/proc/meminfo`：SELinux 允许每个应用读（`allow appdomain proc_meminfo:file r_file_perms`）【读了 AOSP 12、14、16 的策略】。读不到时什么也不结束。
+- **为什么要看交换区**【实测；Android 16、6 GB 内存、3 GB zram 的虚拟机，打开了 14 个应用，另有一个程序在占内存】：交换区只剩十分之一时，仍有 900 到 1800 MB“可用”，其中大部分是文件，用到时得重新读；第一条线在这里是 598 MB。到了这十分之一，Android 的回收（lmkd）就不再只结束缓存的应用。内存占得很快时，它结束了正在前台的 App 本身（“min watermark is breached and swap is low”），整个 Windows 也跟着没了，而这时一个挂起的应用都还没有结束。
+- 有了第二条线，每秒占 64 MB 时【实测，同一台机器】：交换区剩 18% 时结束了“设置”，3 秒后结束了计算器，之后剩 23%，没有再结束别的。应用占的内存在它结束后约一秒空出来。
+- 这几条线只是按这一台机器定的。真机的交换区常常更满，在那里会怎样还没有测过。内存在一两秒内用完时，不管线定在哪里，每 3 秒一个都太慢。
+- 日志：`[process] MEMORY: ended <名字> (suspended for n s), a of t MB were available, f of s MB of swap`。
+
+**最多留几个（`POCKETNT_SUSPENDED=n`）**，代替上面的做法。挂起满 1 秒的应用多于 n 个，就结束挂起最久的，直到剩 n 个。App 现在不再设它（0.7.9 之前：4 GB 为 3，6 GB 为 5，8 GB 以上为 8）。
 按作业计数：Cortana 占两个（SearchUI.exe 和 RemindersServer.exe 各是一个挂起的作业），所以上限是 3 时，它开着就只剩一个别的应用【实测】。
 后台任务的宿主 backgroundTaskHost.exe 不算在内：它小（约 26 MB），PSM 在 90 到 150 秒后自己结束它；算进去就会为它结束一个真正的应用。
-日志：`[process] SUSPENDED: ended <名字> (suspended for n s), m kept`。App 按手机的内存设置（4 GB 为 3，6 GB 为 5，8 GB 以上为 8）。
+日志：`[process] SUSPENDED: ended <名字> (suspended for n s), m kept`。
 
 **为什么不让 PSM 自己做**【静态】：PsmServiceExtHost 的内存监视器（RmpMemoryMonitor…）只看内存的数量，由分区信息（NtManagePartition 0 类）和一个事件 HighCommitCondition 得来（NtManagePartition 5 类给它三个，它关掉另外两个）；它按优先级和占用选应用，不按最后使用的时间，还有一条重启手机的路。注册表里唯一的个数 `MaxResidentCCTApplications` 读进来以后没有找到使用它的地方。要它按进程数行动，就得给它假的内存数字。
-内存真的不足时，这条路反而合适：把手机的 MemAvailable 如实变成那些事件，由 Windows 自己选。还没有做：内核现在建立这些事件，但从不触发。
+内存真的不足时，这才是 Windows 自己的路：把手机的 MemAvailable 如实变成那些事件，由 Windows 自己选。还没有做：现在由内核自己选（见上），它建立这些事件，但从不触发。
 那条“重启手机”的路（RmpMemoryMonitorRebootIfAble）其实不重启手机，它让自己所在的关键进程 svchost -k DcomLaunch 以 fastfail 结束，会话因此重新开始。走到那里要几个条件同时成立：提交量到了“危急”一级；**已经没有任何应用可以结束**；分区的 CustomizationFlags 第 0 位是 1（我们的注册表里是 0x2F，成立）；注册表 `HKLM\System\ResourceManager\RebootOnLowCommit` 不是 0（没有这个值也算成立，我们没有）；最多再等 5 秒后提交量仍不低于上限的 89%。微软自己的开关就是把 `RebootOnLowCommit` 写成 0。
 
 **没有人用了却还在的辅助进程**【实测，不限个数的 20 分钟会话；预算 26 的会话】。没有找到一个是被我们的内核留住的（没有不归还的引用，也没有不响的定时器）：
@@ -393,7 +407,7 @@ win32k 的前台窗口在手机外壳里用不上，不能拿来判断。
 原因：程序送出一帧时，win32kbase 先为窗口管理器打开一个合成表面的句柄，写进令牌；谁取走令牌谁关句柄。令牌要等这一帧画完才进队列，程序在这之间被冻结、结束（几乎每次都是），令牌没了，句柄留在 dwm.exe 里，表面和两张画面也就留着。
 现在内核记下“已经给了、令牌还没进队列”的句柄（`early_handles`），程序死后由 dwm.exe 自己关掉（`dcomp/graphics.cpp`）。再测：每次结束后都只剩开始屏幕的三张画面，dwm.exe 60 → 62 MB。查找用 `POCKETNT_TEXTURESTATS=1`。没有覆盖的情况：程序还活着、只是丢掉设备时，那个表面留到程序结束。
 
-测试 `budget`：结束的顺序、有两个进程的作业、有后台任务的、刚恢复的、多出的、最后一个位置、拒绝、拒绝后引用已归还，替身被结束，挂起的应用只留两个；任务先被拒绝，别的启动等到有位置为止，空闲的辅助进程被结束。
+测试 `budget`：结束的顺序、有两个进程的作业、有后台任务的、刚恢复的、多出的、最后一个位置、拒绝、拒绝后引用已归还，替身被结束，挂起的应用只留两个；内存不足（用假的数字）：何时开始、间隔、何时停止、谁留下；任务先被拒绝，别的启动等到有位置为止，空闲的辅助进程被结束。
 
 被信号结束的进程自己写不了日志，由宿主（或 zygote）回收时写一行 `ended by signal N without a word`；内核自己的线程不再屏蔽表示出错的信号，所以它们出错时也有 `[crash]` 一行。它在 Windows 里的退出码固定为 C0000005，这个数字不说明真实原因。
 
@@ -504,7 +518,9 @@ reason = "guest services of Hyper-V"
 
 - **不要禁用 `dmwappushservice`**（名字像遥测，其实属于设备管理）：禁用后 PhoneProvisioner 在 `coredpus.dll` → `configmanager2.dll` 里反复 Sleep，
   `WNF_DEVM_PROVISIONING_COMPLETE` 一直不发布，而服务表看起来一切正常。保持按需即可。【实测】改动禁用名单后都要看这几个门状态，不能只看服务表。
-- MEDIADATASVC、NetSetupSvc、WSearch 已经是 `disabled`，不变（MEDIADATASVC 等 ARM32）。
+- NetSetupSvc、WSearch 已经是 `disabled`，不变。MEDIADATASVC（ARM32）在 ARM32 程序能运行之前也是禁用，现在改为按需：程序要用媒体库时由 `ZMediaLib_Client.dll` 启动它；服务被禁用时
+  XNA 的 `Media_Initialize` 以 80070422 失败。它的包里写的是 2，那样每次启动都会运行。旧镜像的盘由内核把 4 改成 3。【虚拟机实测】它在 32 位的 `svchost.exe` 里运行，占 35 MB（Pss），
+  没有程序询问时不用处理器时间（测试 `medialib32`）。
 - 音频（AudioEndpointBuilder、Audiosrv、PhoneAudioSvc）、Dhcp、NlaSvc、CDPSvc、WLID2MSA 保持按需：Start 或设置以后可能要用，这里没有判断。
 - PhoneSvc 原先也在上面的名单里，这是错的（见“启动与服务”的表）。它要：原来的启动值 2、依赖 AccountProvSvc、账户 `.\WPCRITICAL` 及其用户目录、单独的服务组 `WPCritical`（多一个进程）；还要有一个地区（`Control\CommonGlobUserSettings\Control Panel\International\Geo` 的 `Nation`：没有时 PhoneUtil.dll 在首次启动写空指针）。镜像配置已照此修改。
 - 任务计划会启动几个控制台程序（WinsockSec.exe、`C:\test\netlogctl.exe`、两个 DuMigrationProvisioner），当时都以 C0000142 结束。
@@ -675,7 +691,8 @@ ends（反复结束忙碌的进程、线程、作业）、leave（程序正常�
 | `POCKETNT_CHECKCALLS=1` | 每次系统调用前后比较：保留寄存器，以及往上八层调用者存在栈上的寄存器有没有被内核写坏（`src/callcheck.cpp`，见 04-arm32.md）；很慢 |
 | `POCKETNT_JOURNAL_LIMIT=字节数` | 只用于测试 `full`：注册表日志到这个长度就当作磁盘已满 |
 | `POCKETNT_SOUND=文件` | 只用于测试：会话的宿主按扬声器的速度取走播放的声音，写进这个文件（16 位、立体声、48000 Hz，没有文件头）。没有这个开关也没有 App 时，插件自己按时钟取走，没有人听到，程序照常播放 |
-| `POCKETNT_SUSPENDED=个数` | 不是调试用的，由 App 设置：第 5 节，最多留几个挂起的应用，不设或 0 为全部留着 |
+| `POCKETNT_SUSPENDED=个数` | 不是调试用的，由 App 设置：第 5 节，最多留几个挂起的应用，不设或 0 为全部留着，直到手机内存不足 |
+| `POCKETNT_MEMINFO=文件` | 只供测试 `budget` 使用：读这个文件，不读 `/proc/meminfo` |
 | `POCKETNT_PROCESSES=个数`、`POCKETNT_CANARY=PID,PID` | 不是调试用的，由 App 设置：第 5 节的进程预算，默认 28，0 为不限；App 先启动、留给 Android 先结束的进程 |
 | `POCKETNT_SIGNED=文件` | 换一份受保护进程的名单，见 01-image.md |
 | `POCKETNT_SCREEN`、`_SCREEN_SIZE`、`_INPUT`、`_GPU`、`_WATCH`、`_APISET` | 图形用的：截图、尺寸、输入文件、显卡、像素跟踪、API set 重定向 |
@@ -771,7 +788,7 @@ SQLite、ESE 假设的次序因此成立。应用安装中断后的问题不是�
 
 ## 17. Android 提供的状态：电池、网络、时区、Wi-Fi
 
-App 用四种行告诉内核，经过与触摸相同的通道（08-input.md）；格式在 `src/phone.hpp`：
+App 用五种行告诉内核，经过与触摸相同的通道（08-input.md）；格式在 `src/phone.hpp`：
 
 | 行 | 内容 |
 |---|---|
@@ -779,6 +796,7 @@ App 用四种行告诉内核，经过与触摸相同的通道（08-input.md）�
 | `N <种类> <计费 0/1> <已验证 0/1> <接口名或 -> <序号>` | 种类 `none` 表示没有网络；与上一行不同就表示地址可能变了 |
 | `Z <地点>` | Android 的时区，如 `Europe/Berlin`；时钟被改动时再发一次 |
 | `W <开 0/1> {<正在用> <安全> <dBm> <MHz> <名字，十六进制>}…` | 周围的 Wi-Fi，正在用的在最前。名字不写进日志 |
+| `C <卡数> {<有服务> <漫游> <信号格 0–5> <制式> <MCC 和 MNC 或 -> <名字，十六进制，或 ->}…` | SIM 卡，见下文。运营商不写进日志 |
 
 另有一行是命令：**`X`**（单独一个字母），让 Windows 有次序地关机，不问用户。内核以 SYSTEM 运行微软自己的 `shutdown.exe /s /f /t 0`：
 应用和服务都得到通知，各有各的时间，数据库写好并关闭。最后和从 Windows 里关机完全一样：先发 `x 0`，会话的进程以 **0** 结束（重新启动是 `x 1`，也是 0；4 是出错后要 App 再启动一次）。
@@ -787,12 +805,28 @@ App 用四种行告诉内核，经过与触摸相同的通道（08-input.md）�
 **要多久（虚拟机里约 21 秒）。** 其中 20 秒是服务管理器在等 `UserDataSvc`（它的 `WaitToKillServiceTimeout`，不要改短：联系人和日历在这段时间里写盘）。原因已经查清，不在内核：
 - 这个服务停止时要一把锁，拿着锁的线程（运营商短信，`RcsSettingsWatcher`）在 `MessagingDataModel2.dll` 里无限期地等调制解调器报告卡槽。盘里写着有一个调制解调器（`Microsoft\Cellular\IhvRilProxy\NumberOfModems` = 1），而我们没有。写联系人和日历的 `UnistoreSvc` 自己在半秒内就停好了，只有 `UserDataSvc` 还在。
 - 试过、不能用的办法【测】：`NumberOfModems` = 0 时 18 次里 8 次只要 1 到 4 秒，另外 10 次还是 21 秒；去掉 CellularAPI 的 COM 类，关键的 svchost（WPCritical）会结束，整个 Windows 跟着重启。
-- 真正的办法是内核里替调制解调器回答“一个卡槽，没有卡”：`rilproxy.dll` 用 `CM_Register_Notification` 等一个设备接口，打开后用 `WriteFile` 发请求、`ReadFile` 收回答和通知。消息格式没有公开的说明。放在 0.7 以后。
+- 真正的办法是内核里替调制解调器回答“一个卡槽，没有卡”：`rilproxy.dll` 用 `CM_Register_Notification` 等一个设备接口，打开后用 `WriteFile` 发请求、`ReadFile` 收回答和通知。消息格式没有公开的说明。后来已经做了，见下一段。
+
+**SIM 卡（`nt/ril.cpp`）。** `\Device\PntRil` 代替调制解调器。它的状态就是 Android 不要权限就告诉每个 App 的那些（`Cellular.kt`）：哪些卡位有可用的卡，有没有服务、是否漫游，信号的级别，制式，运营商的名字和号码。Windows 得到这些，有变化时也会被告知：
+
+| 请求 | 回答 |
+|---|---|
+| 12 卡槽，13 卡，21 锁 | 每张卡占一个卡槽，卡上有一个 USIM 应用，不给卡号（ICCID），没有锁 |
+| 44 注册，45 信号 | 状态、制式、运营商；信号格。没有 dBm，没有基站 |
+| 8 设备状态 | 2。回答 3 时，不管注册状态是什么，状态栏都显示打叉的信号【测】 |
+| 其他全部：电话、短信、IMSI、短信中心、PIN | 用 0x81000001 拒绝。Android 不让任何 App 替 Windows 做这些，也不编造 |
+
+- 信号格要靠 `WwanSvc`：问 44 和 45 的是它（没有它，总是“无 SIM 卡”）【测】。映像里它是禁用的，`registry.cpp` 让它启动，在它之前只等 `RpcSs` 和 `wcmsvc`；用微软原来的列表就没有信号格【测】。没有移动网卡：移动数据走 Android，Windows 看到的是以太网。这类网卡的驱动 `\Device\WwanProt` 只会回答“一张也没有”：没有这个设备时，服务第二次尝试后以 4206 结束，信号格就只靠一个已停止的服务的线程【测】。
+- 有了 `WwanSvc`，没插卡的手机每次启动，`PhoneShellUI.dll` 都会弹出一个盖住一切的对话框：“SIM error. The SIM card is missing or invalid”【测】。微软为它准备了策略：`PolicyManager\current\device\Experience` 里的 `AllowSIMErrorDialogPromptWhenNoSIM`，`registry.cpp` 把它设为 0，对话框就不再出现【测】。这个策略只管“没有卡”；卡有故障时照样提示【读自 `_GetDialogTypeFromSimState`】。
+- 在虚拟机里用手写的行看到过：0 到 5 格，无服务，漫游，无卡，两张卡，以及 Windows 运行时它们之间的每种变化。App 这一边用真卡的情况没有测过。
+- Android 12 之前，Windows 得不到卡的信息：`Cellular.kt` 用来监听的那些类，旧版 Android 里没有。状态栏显示“无 SIM 卡”。
+- Windows 只问一次有几个卡槽。后来才插的第二张卡，要到 Windows 下次启动才显示。
+- 等着输 PIN 的卡算作没有。只有 5G 时，Windows 不认识这个制式。不给制式时，不管信号多强它都只显示一格【测】，所以这时告诉它是 LTE。
 
 没有 App 时：没有电池，时区取会话开始时的 `TZ` 或系统属性。
 
 **网卡。** 手机形态的 Windows 总是看到两块固定的网卡：以太网和 Wi-Fi。Android 用 Wi-Fi 时后者接通，用别的（移动数据也算）时前者接通（`nt/nsi.cpp`）。`nt/ndis.cpp` 代替 ndis.sys 回答网卡的属性，`nt/wifi.cpp` 代替 Wi-Fi 驱动回答 WlanSvc（`\\.\NativeWiFiP`，只有服务和管理员能打开），我们的服务 `pntwifi.dll`（`driver/wifi`）请 WlanSvc 加入 Android 所在的网络。
-盘上没有 WlanSvc 或 pntwifi，或者它们被禁用时，没有 Wi-Fi 网卡，一切走以太网（`wifi_init`）；`POCKETNT_WIFI=1` 或 `0` 在测试里代替这个判断。测试：`wifi`。细节见 10-wifi.md。
+盘上没有 WlanSvc 或 pntwifi，或者它们被禁用时，没有 Wi-Fi 网卡，一切走以太网（`wifi_init`）；`POCKETNT_WIFI=1` 或 `0` 在测试里代替这个判断。测试：`wifi`、`join`。细节见 10-wifi.md。
 
 ### 电池和电源设置（nt/power.cpp）
 
@@ -1273,7 +1307,7 @@ lsass 的一个线程每次 NtReplyWaitReceivePort 都立即得到 C0000037，�
 
 ### 它是什么
 
-一个 768 MB 的 memfd，每个进程映射在同一个固定地址 0x3000000000，可读可写（`win32k/session.cpp`）。里面用指针互相引用，指针在所有进程里都有效。`VirtualQuery` 对它的回答是 PAGE_READWRITE，测试程序把读到的值原样写了回去【实测】。首次启动结束时用了 108 MB，其中 80 MB 以上是图形和窗口的【推断：在 15 到 30 秒 dwm 启动时从 24 MB 增加到 107 MB】。
+一个 1.5 GB 的 memfd，每个进程映射在同一个固定地址 0x3000000000，可读可写（`win32k/session.cpp`）。只有用到的部分才占内存：启动后 64 MB，和以前 768 MB 时一样；打开 14 个应用、由 WARP 绘制时 145 到 198 MB【实测】。加大是因为挂起的应用现在一直留到内存不足，而它们窗口的纹理就在这里：用 GPU 驱动时一个窗口有三张，共 42 MB，大约 15 个打开的应用就会用完 768 MB【推断；没有试过，虚拟机的 GPU 画不了这些应用】。里面用指针互相引用，指针在所有进程里都有效。`VirtualQuery` 对它的回答是 PAGE_READWRITE，测试程序把读到的值原样写了回去【实测】。首次启动结束时用了 108 MB，其中 80 MB 以上是图形和窗口的【推断：在 15 到 30 秒 dwm 启动时从 24 MB 增加到 107 MB】。
 
 user32 只需要读其中一部分：句柄表、窗口、菜单、服务器信息（Windows 里桌面堆对用户态也是只读的）。32 位程序已经是这样：`wow::shared_view` 另做一份只读的映射，指针减去一个差值。
 
@@ -1333,7 +1367,7 @@ user32 只需要读其中一部分：句柄表、窗口、菜单、服务器信�
 
 ## 26. 声音（nt/sound.cpp、driver/speaker、crates/w10m-sound）
 
-微软的整套音频原样运行：程序 → AudioSes → Audiosrv → audiodg（混音、换算采样率、音量）→ 我们的端点插件 `pntspeaker.dll` → 共享内存 → 手机。只有输出；Windows 看到的录音设备是“没有”。
+微软的整套音频原样运行：程序 → AudioSes → Audiosrv → audiodg（混音、换算采样率、音量）→ 我们的端点插件 `pntspeaker.dll` → 共享内存 → 手机。录音走相反的方向（见下面的“录音”）。
 
 - **设备**：宿主启动时，如果盘上有 `System32\pntspeaker.dll` 和 `POCKETNT.APPS`，就报告 `ROOT\PNTSPEAKER\0000`，接口类 `9f2f7b66-…`（DEVINTERFACE_AUDIOENDPOINTPLUGIN）。Windows 由此建立端点 “Digital Output (Phone)”，48000 Hz、16 位、立体声。首次启动（还没有 APPS）没有声音设备，进程峰值因此不变。
 - **端点晚到时，别的进程怎样知道**：MMDevAPI 用 `EtwSendNotification`（类型 6）把“状态变为 ACTIVE”告诉其他进程；Audiosrv 里的 AudioSrvPolicyManager 只在 `OnDeviceStateChanged` 里收下新端点，它的 `OnDeviceAdded` 是空的【反汇编】。这条路以前从来没有通过：内核把包里 0x18 处的“登记号”留成发送方的 0，ntdll 的 `EtwDeliverDataBlock` 找不到这个登记，就不声不响地丢掉；现在写 -1（同一 GUID 的所有登记）。后果【观察】：端点第一次建立的那次启动里，Audiosrv 比端点早 85 毫秒以上时，每个程序都得到 88890008（格式不支持），9 次里有 4 次；改正之后，早 93、112、120 毫秒的都能播放。测试 `trace` 里有“程序对程序说话”的几行。
@@ -1361,13 +1395,38 @@ user32 只需要读其中一部分：句柄表、窗口、菜单、服务器信�
 - **音量**：-22.5 dB 是 Windows 手机的起始音量，“Media + Apps” 30 级中的第 15 级，每级 1.5 dB【观察】。在 App 里用音量键：第一次按只显示微软自己的音量条（没有声音时是 “Ringer + Notifications”），以后每按一次 1.5 dB，15 次之后是 0 dB；强制停止 App 再启动，仍然是 0 dB；静音时采样全是 0，再按一次恢复。所以不改 Windows 的起始值。【推断】起始值来自 AudioSrvPolicyManager.dll：映像的注册表里 `…\Audio\VolumeSettings` 是空的，端点音量是 0 dB。改变之后，Audiosrv 每一级都写 `VolumeSettings\Speaker\MediaPlusVolume`，是满幅的 32 位分数，0 dB 是 0xFFFFFFFF【实测，App 的注册表日志】；内核看到这个值，在共享内存里记下“是不是最大”，宿主靠它决定要不要发 `a +`。
 - **结束声音服务所在的宿主**（SIGKILL）【观察】：先结束 Audiosrv 的（LocalService 组），再结束 AudioEndpointBuilder 的（WPTCBNoNetwork 组），会话都继续；各约 80 秒之后再播放，3 秒的声音完整。其间大约一分钟没有声音：微软给这两个服务的设置是第一次 60 秒后、第二次 120 秒后重新启动，24 小时内第三次就不再启动【注册表】；第三次之后的情形没有测试过。
 - **会话结束**【观察，虚拟机，手机一侧由测试程序播放】：SIGTERM 之后 11 毫秒，SIGKILL 之后 1 毫秒，播放线程关闭了流；两次都没有留下任何进程。Android 更换输出设备时，流重新打开，四次都成功。
-- **32 位程序**【观察】：不需要在 SysArm32 里放任何我们的文件。播放 3 秒和 60 秒，丢 0 帧，重复 0 帧；录音设备同样是“没有”（80070490）。
+- **32 位程序**【观察】：不需要在 SysArm32 里放任何我们的文件。播放 3 秒和 60 秒，丢 0 帧，重复 0 帧。录音和 64 位程序一样。
 - 设备通知的登记：最忙的进程 7 个（上限 64），整个会话 20 个（上限 512）。
 - **经过 Android**【观察，虚拟机，App 播放，在 Android 混音器之后用 REMOTE_SUBMIX 录音】：60 秒，2880000 帧，丢 0 帧，重复 0 帧（开头 10 毫秒是 Windows 的渐强，不比较）；和按录音电平缩小后的原采样相比，最大差 0.52，也就是只有舍入。同一台虚拟机上有别的会话满载时，12 秒里丢过 2880 和 6048 帧。
 - **App 里的事件**【观察，虚拟机】：
   - 别的 App 要求“降低音量”：声音继续，降到 25 %（混音器之后测得 19.1 对 76.4），结束后恢复；短暂失去焦点：流关闭，之后自己回来；永久失去：停着，直到按音量键或开始新的声音；通话中没有声音，之后恢复。
-  - 按主页键：继续播放，丢 0 帧。Android 的媒体音量是 0：App 提示一次，音量键先交给 Android。
+  - 按主页键：继续播放，丢 0 帧。Android 的媒体音量是 0：App 不作提示（0.7.10-beta2 及以前每次启动提示一次），音量键先交给 Android。
   - 播放时结束 Windows 的宿主（SIGKILL 和 SIGTERM）：0.3 秒内流关闭，App 继续，显示“重试”，重试之后又有声音，没有残留的进程；三次启动和结束之后，App 的描述符数目不变（172）。
   - 关闭播放时 Android 的回调可能还来一次（Oboe 的源码里有说明），所以关闭之后内存的地址上换成一块空的内存，播放器的结构留着，每次启动 Windows 多用不到 1 KB 和 70 KB 地址空间。
   - 拔出耳机（ACTION_AUDIO_BECOMING_NOISY）：虚拟机里发不出这个广播，**没有测试过**。
 - 测试 `sound`：整个会话里，64 位和 32 位程序（`play`、`play32`）各播放 3 秒由程序自己生成的声音，`tests/sound.py` 逐帧比较 `POCKETNT_SOUND` 写下的内容；`speaker` 说有什么设备。盘上没有 pntspeaker.dll 时跳过。测试强行结束会话，会留下没做完的安装请求，所以遇到第 5 节的 pacmanserver（`WPTCBCritical`，C0000409）时再启动，最多两次，日志留在 `sound.first.log`、`sound.second.log`；其它任何原因都算失败。
+
+### 录音（nt/microphone.cpp、driver/microphone、crates/w10m-sound，0.7.10 起）
+
+Android 的 AAudio 输入 → 共享内存 → audiodg 里我们的端点插件 `pntmic.dll` → Audiosrv → 程序。
+
+- **端点**在 Windows 启动之前写进注册表（registry.cpp 的 `recording_endpoint`）：48000 Hz，立体声。按我们报告的设备，服务自己只会建立扬声器的端点。还必须有 `MMDevices\DataVersion`：没有它，
+  服务第一次启动时会删掉所有录音端点，再写上这个值。格式在 `{f19f064d…},0` 里是 16 位，其他地方是浮点；不这样就得到 `88890008` 或 `887c001e`。【实测】
+- **时钟**：引擎每 10 毫秒来一次，有一次拿不到数据就当作录音出错。Android 的声音是一批一批来的，所以 `pntmic.dll` 先攒 40 毫秒，再每次给一包 480 帧，没有数据时给静音。
+- **麦克风只在有程序录音时打开**，并且 Windows 的画面在前台、Android 的权限已经给了。内核用 `R <1|0>` 这一行告诉 App；每个连接的第一行带着共享内存。第一次录音时 Android 会询问，App 每次启动只问一次。
+  没有同意时程序录到的是静音，视频仍然能存下来。
+- **Media Foundation 的缓冲**从 10 毫秒改为 1 秒，见 09-camera.md 第 14 节。
+- **测试** `record.exe` 和 `record32.exe`（在 `sound` 里）：设了 `POCKETNT_MICROPHONE=steps` 时，内核产生带编号的帧，每批 1024 帧，每隔一批晚 5 毫秒；没有一帧丢失、重复或变成静音。【实测】
+- **没有测试**：没有 `microphone` 能力的应用，或者用户在 Windows 设置里说了不之后，Audiosrv 会不会拒绝。
+
+## 27. 振动（nt/haptics.cpp）
+
+程序 → `\\?\ROOT#PNTVIB#0000#{825e8fd3-6467-4a5b-abfb-bb010734ff4d}` → 会话内存里的一个字 → 给 App 的一行 → Android 的马达。接口类和请求都是微软的，没有公开文档，凡是会振动的程序用的都一样【反汇编】：ShellChrome（导航栏）、eventsnd（响铃、通知）、Windows.Phone.Devices 和 Windows.Devices.Haptics（应用）、AudioSes、MobileUI、PlatformInterop、UIXAvatar。
+
+- **请求**：代码 0x228000，48 字节，十二个 32 位的数，所以 32 位程序没有另一种形式：48、1、1、0、2、强度（百分比）、五个 0，最后 1 是“开”，0 是“关”。**里面没有时间。** 这八个程序都自己计时，到时候发 0【反汇编】：`VibrationDevice.Vibrate(1000 ms)` 的“开”和“关”相隔 1.000 秒，64 位和 32 位程序都是这样【实测】。所以最后一个数不能当作毫秒，“关”也不能略去，否则不管程序要多久，马达都只转我们自己定的时间。
+- **一个马达，许多程序**：最后启动它的才能停下它。碰导航栏 35 毫秒之后外壳发来的“关”，不会结束某个应用在这期间开始的振动。启动它的句柄关闭时、进程死去时，马达也停下。别的请求，或者这些位置上别的数，都拒绝并记进日志。
+- **给 App 的行**：`V <强度>`，结束时 `V 0`。状态是一个不用锁来改的字，宿主看到有新的就告诉 App。所以程序从不等待 App；开始和结束离得再近，两行也都会到；连续 20000 个请求用 0.1 秒，App 只听到几百个【实测】。每次发一条消息（`tell_display`）时，这些请求用了 29 秒，因为放消息的地方只有一个，谁都要等它空出来【实测】。
+- **App**（`Motor.kt`）让马达至少转 30 毫秒，更短的几乎感觉不到；最多 10 秒，Windows 的接口自己的上限是 5 秒【反汇编】。对 Android 来说它和声音一样算媒体。马达转着时 Windows 结束了，它就停下【实测】。手机没有马达时会告诉内核（`POCKETNT_MOTOR=0`），那时就没有这个设备。
+- **导航栏**：ShellChrome 启动时读 `HKLM\SYSTEM\TOUCH\BUTTONS`：`Vibrate`、`Intensity`（百分比）、`Duration`（毫秒）。真手机上这些值来自厂商；映像里这个键是空的，没有 `Vibrate` 就什么也不振动。缺哪个值，内核就写上哪个：1、80、35。已有的不动，因为“设置 → 个性化”会写 `Vibrate`【反汇编】。碰十次，App 都在开始之后 35 至 38 毫秒收到结束【实测，App】。
+- **不需要写的**：`HapticFeedbackSupported` 没有时就当作“支持”。`RingerVibrateState` 在映像里是 3：0 是既不响铃也不振动，1 只振动，2 只响铃，3 两样都有【反汇编】。它属于用户。它管不住 `VibrationDevice`：值为 0 或 2 时，程序照样振动，和 3 一样【实测】。App 自己的开关“允许 Windows 振动”能关掉全部振动。
+- 测试 `haptics`：设备怎样回答 64 位和 32 位程序，给外壳的那几个值，以及显示端听到什么：几种长度的振动、两个程序同时振动、句柄关闭、进程被结束。虚拟机没有马达：手感只能在手机上试。

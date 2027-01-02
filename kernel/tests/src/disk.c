@@ -1,4 +1,5 @@
 // The disk, its volumes and mount points: that all ways to ask give the same answer. Prints no sizes that depend on the host.
+// And that a file can be replaced by a handle that may not write.
 // link: kernelbase.dll cfgmgr32.dll ntdll.dll
 #include "test.h"
 IMPORT HANDLE CreateFileW(const u16*, u32, u32, void*, u32, u32, HANDLE);
@@ -13,6 +14,14 @@ IMPORT u32 GetFinalPathNameByHandleW(HANDLE, u16*, u32, u32);
 IMPORT u32 QueryDosDeviceW(const u16*, u16*, u32);
 IMPORT u32 GetDriveTypeW(const u16*);
 IMPORT u32 GetLogicalDrives(void);
+IMPORT int GetFileInformationByHandle(HANDLE, u32*);
+IMPORT int DeleteFileW(const u16*);
+IMPORT int SetFileAttributesW(const u16*, u32);
+IMPORT HANDLE CreateFileMappingW(HANDLE, void*, u32, u32, u32, const u16*);
+IMPORT void* MapViewOfFile(HANDLE, u32, u32, u32, u64);
+IMPORT int UnmapViewOfFile(const void*);
+IMPORT i32 NtCreateFile(HANDLE*, u32, void*, void*, void*, u32, u32, u32, u32, void*, u32);
+IMPORT i32 NtWriteFile(HANDLE, HANDLE, void*, void*, void*, const void*, u32, u64*, u32*);
 IMPORT int CM_Get_Device_Interface_List_SizeW(u32*, const GUID*, const u16*, u32);
 IMPORT int CM_Get_Device_Interface_ListW(const GUID*, const u16*, u16*, u32, u32);
 
@@ -77,6 +86,58 @@ static void list(const char* name, u8 first) {
     }
 }
 
+// A file of five bytes is replaced by a handle that may only ask for its attributes, or read: that takes the right to write to the
+// file, which the handle does not get by it.
+static u32 size_of(const u16* path) {
+    u32 info[13] = {0};
+    HANDLE h = open(path, 0, 0);
+    GetFileInformationByHandle(h, info), CloseHandle(h);
+    return info[9];
+}
+static void five_bytes(const u16* path) {
+    u32 n;
+    HANDLE h = CreateFileW(path, 0x40000000, 7, 0, 2, 0, 0);
+    WriteFile(h, "hello", 5, &n, 0), CloseHandle(h);
+}
+static i32 replace(HANDLE* h, u32 access, u32 how, u64* done) {
+    static u16 path[] = L"\\??\\C:\\Data\\Users\\Public\\disk.tmp";
+    struct { u16 bytes, room; u16* s; } name = {sizeof path - 2, sizeof path, path};
+    struct { u64 size; void *root, *name; u64 attributes; void *security, *quality; } a = {sizeof a, 0, &name, 0x40, 0, 0};
+    u64 block[2] = {0};
+    i32 s = NtCreateFile(h, access | 0x100000, &a, block, 0, 0x80, 7, how, 0x60, 0, 0);
+    *done = block[1];
+    return s;
+}
+static void replaced(const u16* path) {
+    static const struct { const char* what; u32 access, how; } ways[] = {{"superseded", 0x80, 0}, {"overwritten", 0x80, 4}, {"overwritten or made", 0x80, 5}, {"the same, to read", 0x80000000, 5}};
+    u64 done, at = 0;
+    HANDLE h;
+    for (u32 i = 0; i < 4; ++i) {
+        five_bytes(path);
+        i32 s = replace(&h, ways[i].access, ways[i].how, &done);
+        say("%s: %x, %d, %d bytes\n", ways[i].what, s, (u32)done, size_of(path));
+        if (s) continue;
+        u64 block[2];
+        s = NtWriteFile(h, 0, 0, 0, block, "again", 5, &at, 0);
+        say("  written by the handle: %x, %d bytes\n", s, size_of(path));
+        five_bytes(path);
+        HANDLE section = CreateFileMappingW(h, 0, 4 /*PAGE_READWRITE*/, 0, 0, 0);
+        void* view = section ? MapViewOfFile(section, 2 /*FILE_MAP_WRITE*/, 0, 0, 0) : 0;
+        say("  a view to write to: %s\n", view ? "GIVEN" : "refused");
+        if (view) UnmapViewOfFile(view);
+        if (section) CloseHandle(section);
+        CloseHandle(h);
+    }
+    five_bytes(path), SetFileAttributesW(path, 1);
+    say("a read-only one: %x", replace(&h, 0x80, 5, &done)), say(", %d bytes\n", size_of(path));
+    SetFileAttributesW(path, 0x80);
+    HANDLE other = CreateFileW(path, 0x80000000, 1, 0, 3, 0, 0);  // nobody else may write
+    say("one in use: %x", replace(&h, 0x80, 5, &done)), say(", %d bytes\n", size_of(path));
+    CloseHandle(other), DeleteFileW(path);
+    say("none there: %x", replace(&h, 0x80, 4, &done)), say(" %x", replace(&h, 0x80, 5, &done)), say(", %d\n", (u32)done);
+    CloseHandle(h), DeleteFileW(path);
+}
+
 void start(void) {
     u32 n = 0;
     list("disks", 0x07);
@@ -124,5 +185,25 @@ void start(void) {
     paths(L"C:\\Data\\Users\\Public");
     paths(L"C:\\Data");
     paths(L"\\\\?\\Volume{504e5400-0000-0000-0000-000000000005}\\Users");
+    // U:, the other name of the partition Data on a phone: the same files, and no drive more
+    n = QueryDosDeviceW(L"U:", text, 600);
+    say("U: is %S, drive type %d\n", n ? text : L"nothing", GetDriveTypeW(L"U:\\"));
+    ok = GetVolumeNameForVolumeMountPointW(L"U:\\", text, 600);
+    say("  volume: %d %S\n", ok, text);
+    paths(L"U:\\Users\\Public");
+    paths(L"U:\\..\\..\\Users");
+    static const u16 by_c[] = L"C:\\Data\\Users\\Public\\disk.tmp", by_u[] = L"U:\\Users\\Public\\disk.tmp";
+    h = CreateFileW(by_u, 0xC0000000, 0, 0, 2, 0, 0);  // nobody else may open it
+    say("  a new file by U:: %s\n", h != (HANDLE)-1 ? "made" : "NOT MADE");
+    HANDLE second = CreateFileW(by_c, 0x80000000, 7, 0, 3, 0, 0);
+    say("  by C: meanwhile: %s, error %d\n", second != (HANDLE)-1 ? "OPENED" : "not opened", GetLastError());
+    CloseHandle(h);
+    u32 one[13] = {0}, two[13] = {1};
+    GetFileInformationByHandle(h = open(by_c, 0, 0), one), CloseHandle(h);
+    GetFileInformationByHandle(h = open(by_u, 0, 0), two), CloseHandle(h);
+    say("  the file by both names: %s\n", one[7] == two[7] && one[11] == two[11] && one[12] == two[12] ? "the same" : "ANOTHER");
+    ok = DeleteFileW(by_c);
+    say("  deleted by C:: %d, by U: attributes %x\n", ok, GetFileAttributesW(by_u));
+    replaced(by_c);
     ExitProcess(0);
 }

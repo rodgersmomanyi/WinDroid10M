@@ -1,0 +1,5 @@
+<!-- The keys below Windows' screen as Windows draws them, measured to a quarter of its unit. Here Back. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#FF000000" android:strokeWidth="1.25" android:pathData="M22,12H2.94M11.74,3.2L2.94,12L11.74,20.8" />
+</vector>

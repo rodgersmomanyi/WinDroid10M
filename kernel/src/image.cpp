@@ -265,37 +265,63 @@ static void write_base(u8* image, const ImageInfo& img, u64 base) {
     std::memcpy(oh + 0x1C, &low, 4);
 }
 
+static bool is_office_mso98imm(const std::string& path) {
+    const auto slash = path.find_last_of('/');
+    const char* name = slash == std::string::npos ? path.c_str() : path.c_str() + slash + 1;
+    return strcasecmp(name, "Mso98Imm.dll") == 0;
+}
+
 // Office Mobile 17.7668 ships an identical Mso98Imm.dll across Word, Excel, PowerPoint and OneNote whose embedded offline
 // fallback tokens and self-signed signing certificate all expired on 2020-01-01, causing LicExitOfficeProcess to fail-fast
-// with 0xC0000602. Also make Mso98Imm's local IsPPIDevice() thunk return 1 so LIC::LaunchCatalyst selects and accepts the
-// embedded walk-up editing token (6d9bee48) offline without requiring Microsoft's retired sign-in servers, while keeping
-// normal Windows Mobile phone UI everywhere outside licensing.
+// with 0xC0000602. Also make Mso98Imm's local IsPPIDevice() thunk return 1 and skip the AlwaysFreemium override in
+// LIC::LaunchCatalyst so Office always installs and accepts the embedded walk-up editing token (6d9bee48) offline without
+// requiring Microsoft's retired sign-in servers, while rejecting stale expired Free/Freemium tokens (42b316d4/7e3fbeb8)
+// in data.lts so existing drives self-heal onto 6d9bee48.
 static void patch_office_licensing(const Section& sec, u8* image) {
     const ImageInfo& img = sec.img;
     if (!img.arm32 || img.file_size != 2248720 || img.image_base != 0x10000000) return;
-    const auto slash = sec.host_path.find_last_of('/');
-    const char* name = slash == std::string::npos ? sec.host_path.c_str() : sec.host_path.c_str() + slash + 1;
-    if (strcasecmp(name, "Mso98Imm.dll") != 0) return;
+    if (!is_office_mso98imm(sec.host_path)) return;
 
-    // 1. Token::ValidateData (RVA 0x03D448): ble +0x14 (0a dd) -> b +0x14 (0a e0)
+    // 1. Token::ValidateData (RVA 0x03D448..0x03D45F): keep `ble +0x14` so genuinely non-expired tokens pass, and in the
+    //    expired branch (0x03D44A..0x03D45B, replacing telemetry-only code) return Valid (4) only if token->m_acid.Data1
+    //    ([r4 + 0x18]) is PPI (0x6d9bee48); any other expired token falls through to `movs r0, #3` (Expired).
     static constexpr u8 kTokenCtx[] = {0x00, 0x28, 0x4f, 0xf4, 0xc3, 0x61, 0x02, 0x93, 0x18, 0x4b, 0x03, 0x93, 0x0a, 0xdd};
+    static constexpr u8 kTokenTail[] = {0xcd, 0xf7, 0xaa, 0xfd, 0x03, 0x20, 0x1a, 0xe0};
+    static constexpr u8 kTokenPpiOnly[] = {
+        0xa0, 0x69,              // ldr  r0, [r4, #0x18]
+        0x4e, 0xf6, 0x48, 0x62,  // movw r2, #0xee48
+        0xc6, 0xf6, 0x9b, 0x52,  // movt r2, #0x6d9b  ; 0x6d9bee48 (PPI ACID Data1)
+        0x90, 0x42,              // cmp  r0, r2
+        0x03, 0xd0,              // beq  +0x6         ; -> 0x03D460 (Token Valid)
+        0x00, 0xbf,              // nop
+        0x00, 0xbf,              // nop
+    };
     // 2. Cert::ValidateExpiry (RVA 0x047D16): bgt +0x22 (11 dc) -> nop (00 bf)
     static constexpr u8 kCertCtx[] = {0x17, 0xf1, 0x20, 0x01, 0x17, 0xf1, 0x28, 0x00, 0xae, 0xf0, 0x62, 0xfd, 0x00, 0x28, 0x11, 0xdc};
-    // 3. Mso20Imm!#1261 (IsPPIDevice) import thunk (RVA 0x0F6D00): ldr.w pc, [r12] at +8 (dc f8 00 f0)
-    //    Called after relocate() so the THUMB_MOV32 relocation on +0..+7 has already run.
+    // 3. LIC::LaunchCatalyst (RVA 0x0B2140): cbz r5, +0x16 (5d b1) -> b +0x16 (0b e0) so AlwaysFreemium cannot install
+    //    7e3fbeb8 ahead of the IsPPIDevice() -> 6d9bee48 path at 0x0B215A.
+    static constexpr u8 kCatalystCtx[] = {0x00, 0x23, 0x3b, 0x60, 0x7b, 0x60, 0x5d, 0xb1, 0x28, 0x46};
+    // 4. Mso20Imm!#1261 (IsPPIDevice) import thunk (RVA 0x0F6D00): patch `ldr.w pc, [r12]` at +8 (0x0F6D08), NOT +0.
+    //    +0..+7 carries a THUMB_MOV32 relocation that map_shared_image() re-applies on address-conflict rebase; +8 has
+    //    no relocation, and r12 is caller-saved scratch under AAPCS.
     static constexpr u8 kPpiLdr[] = {0xdc, 0xf8, 0x00, 0xf0};
 
-    if (0x03D44A <= img.size_of_image && std::memcmp(image + 0x03D43C, kTokenCtx, sizeof kTokenCtx) == 0 &&
+    if (0x03D460 <= img.size_of_image && std::memcmp(image + 0x03D43C, kTokenCtx, sizeof kTokenCtx) == 0 &&
+        std::memcmp(image + 0x03D458, kTokenTail, sizeof kTokenTail) == 0 &&
         0x047D18 <= img.size_of_image && std::memcmp(image + 0x047D08, kCertCtx, sizeof kCertCtx) == 0) {
-        image[0x03D449] = 0xE0;  // ble -> b
+        std::memcpy(image + 0x03D44A, kTokenPpiOnly, sizeof kTokenPpiOnly);
         image[0x047D16] = 0x00;  // bgt -> nop
         image[0x047D17] = 0xBF;
+        if (0x0B2144 <= img.size_of_image && std::memcmp(image + 0x0B213A, kCatalystCtx, sizeof kCatalystCtx) == 0) {
+            image[0x0B2140] = 0x0B;  // cbz r5, +0x16 -> b +0x16
+            image[0x0B2141] = 0xE0;
+        }
         if (0x0F6D0C <= img.size_of_image && std::memcmp(image + 0x0F6D08, kPpiLdr, sizeof kPpiLdr) == 0) {
             // movs r0, #1; bx lr
-            image[0x0F6D00] = 0x01;
-            image[0x0F6D01] = 0x20;
-            image[0x0F6D02] = 0x70;
-            image[0x0F6D03] = 0x47;
+            image[0x0F6D08] = 0x01;
+            image[0x0F6D09] = 0x20;
+            image[0x0F6D0A] = 0x70;
+            image[0x0F6D0B] = 0x47;
         }
         PN_INFO("[image] patched expired 2020-01-01 offline licensing checks in Mso98Imm.dll");
     }
@@ -344,6 +370,9 @@ struct Origin {
     u32 image_size, path_len;
 };
 constexpr char kOriginMagic[8] = {'P', 'N', 'T', 'I', 'M', 'G', '0', '1'};
+// Bumped only for Mso98Imm.dll so upgrading patch_office_licensing() refreshes its cached shared image and
+// AOT blocks on existing drives without invalidating all other cached DLLs.
+constexpr char kOfficeOriginMagic[8] = {'P', 'N', 'T', 'I', 'M', 'G', '0', '2'};
 // Where they go: above what programs usually get, below the session (win32k::kSessionBase).
 constexpr u64 kSharedLow = 0x2000000000, kSharedHigh = 0x2F00000000;
 constexpr u64 kSharedLow32 = 0x30000000, kSharedHigh32 = 0x7E000000;  // 1.25 GB for ARM32 images (all SysArm32 + WindowsApps)
@@ -355,7 +384,7 @@ bool origin_of(int fd, const std::string& path, Origin& o) {
     struct stat sb;
     if (fstat(fd, &sb) != 0) return false;
     std::memset(&o, 0, sizeof o);
-    std::memcpy(o.magic, kOriginMagic, 8);
+    std::memcpy(o.magic, is_office_mso98imm(path) ? kOfficeOriginMagic : kOriginMagic, 8);
     o.device = sb.st_dev, o.inode = sb.st_ino, o.size = static_cast<u64>(sb.st_size);
     o.changed_s = sb.st_ctim.tv_sec, o.changed_ns = sb.st_ctim.tv_nsec;
     o.path_len = static_cast<u32>(path.size());
@@ -393,11 +422,12 @@ u64 new_base(u64 size, bool arm32) {
     return next;
 }
 
-int make_shared_image(const Section& sec, const std::string& name, Origin& o) {
+int make_shared_image(const Section& sec, const std::string& name, Origin& o, u64 avoid_base = 0) {
     const ImageInfo& img = sec.img;
     const u64 size = align_up(img.size_of_image, kPage);
     const bool moves = img.reloc_rva && img.reloc_size;
     o.base = moves ? new_base(size, img.arm32) : img.image_base;
+    if (moves && o.base && o.base == avoid_base) o.base = new_base(size, img.arm32);
     o.image_size = img.size_of_image;
     if (!o.base) return -1;
     void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -443,16 +473,19 @@ int shared_image(const Section& sec, Origin& o) {
     if (!installed || !origin_of(sec.fd, sec.host_path, o)) return -1;
     const std::string name = shared_name(sec.host_path);
     int fd = ::open(name.c_str(), O_RDONLY | O_CLOEXEC);
+    u64 stale_base = 0;
     if (fd >= 0) {
         Origin there;
-        if (pread(fd, &there, sizeof there, static_cast<off_t>(align_up(sec.img.size_of_image, kPage))) == sizeof there &&
-            same_origin(o, there) && there.image_size == sec.img.size_of_image) {
-            o = there;
-            return fd;
+        if (pread(fd, &there, sizeof there, static_cast<off_t>(align_up(sec.img.size_of_image, kPage))) == sizeof there) {
+            if (same_origin(o, there) && there.image_size == sec.img.size_of_image) {
+                o = there;
+                return fd;
+            }
+            stale_base = there.base;
         }
         ::close(fd);
     }
-    return make_shared_image(sec, name, o);
+    return make_shared_image(sec, name, o, stale_base);
 }
 
 NTSTATUS map_shared_image(const std::shared_ptr<Section>& sec, int fd, u64 made_for, u64& base) {

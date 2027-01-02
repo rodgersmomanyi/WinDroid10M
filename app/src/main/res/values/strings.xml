@@ -40,6 +40,11 @@
     <string name="compiling_hint">Pre-compiling 32-bit libraries and apps to ARM64 for faster launches. You can leave the app; it continues in the background.</string>
     <string name="compiling_preparing">Preparing AOT compiler…</string>
     <string name="compiling_done">Optimization complete — starting Windows…</string>
+    <string name="aot_skip">Skip</string>
+    <string name="aot_skip_title">Skip compiling system libraries?</string>
+    <string name="aot_skip_message">If you skip pre-compilation, 32-bit apps will run using JIT instead of AOT, and automatic compilation (on startup and in the background for newly installed apps) will be turned off.\n\nYou can re-enable it or compile 32-bit libraries manually anytime in Settings.</string>
+    <string name="aot_skip_yes">Yes, skip</string>
+    <string name="aot_skip_no">No, keep compiling</string>
     <string name="setting_up">Windows is setting itself up</string>
     <string name="setting_up_hint">Please do not end the app now. It takes some minutes, and only once.</string>
     <string name="starting">Starting Windows</string>
@@ -71,10 +76,16 @@
     <string name="aot_confirm_title">Pre-compile 32-bit libraries?</string>
     <string name="aot_confirm_message">Windows will restart, clear the existing cache, and recompile all 32-bit DLL and EXE files from scratch. This takes several minutes and up to 15 GB of storage.</string>
     <string name="aot_confirm_action">Compile now</string>
+    <string name="sensors">Sensors</string>
+    <string name="share_sensors">Share phone sensors with Windows</string>
+    <string name="share_sensors_about">Windows apps can request motion, orientation, light, pressure and proximity while Windows has focus. Restart Windows to enable. Turning this off stops sharing immediately.</string>
     <string name="verbose_log">Verbose kernel log</string>
     <string name="verbose_log_about">Writes detailed logs (reduces performance; applies from the next start)</string>
     <string name="turn_off">Turn off</string>
     <string name="turn_off_title">Turn off Windows?</string>
+    <string name="restart">Restart</string>
+    <string name="restart_title">Restart Windows?</string>
+    <string name="restart_confirm">Save your work first. Windows will shut down and start again. This can take a while.</string>
     <string name="turn_on">Start Windows</string>
     <string name="off">Windows is off</string>
     <string name="off_hint">Your files and settings are kept.</string>
@@ -104,6 +115,8 @@
     <string name="limit_despite_how">Windows then keeps its processes few by itself: apps in the background are closed sooner, and with many apps open some may not start.</string>
     <string name="camera_blocked">The camera is not allowed</string>
     <string name="camera_blocked_how">Android no longer asks for the camera, because it was refused twice. To use the camera in Windows, allow it on the next page under Permissions, then come back and try again.</string>
+    <string name="microphone_blocked">The microphone is not allowed</string>
+    <string name="microphone_blocked_how">Android no longer asks for the microphone, because it was refused twice. Videos and recordings made in Windows are silent. To record sound, allow the microphone on the next page under Permissions, then come back and try again.</string>
     <string name="camera_blocked_open">Open settings</string>
     <string name="wifi_title">Names of Wi-Fi networks</string>
     <string name="wifi_why">Android gives them only to apps that may know the precise location. With it Windows shows your network’s name and those around. This app uses the permission for nothing else and does not pass on the networks’ addresses.\n\nWithout it Windows is connected all the same; the network is just called “Wi-Fi”.</string>
@@ -115,22 +128,45 @@
     <string name="closing_hint">It saves what is still open. This takes up to 40 seconds.</string>
     <string name="closing_then">It saves what is still open, up to 40 seconds. The new image comes after that.</string>
     <string name="sound_later">The apps of Windows are installed. It has sound from its next start on.</string>
-    <string name="sound_android_is_silent">Android\'s media volume is 0</string>
     <string name="sound_another_app_plays">Another app or a call has the sound</string>
     <string name="sound_no_stream">Android gives no sound output</string>
 
     <!-- Settings & Menu -->
     <string name="menu">Menu</string>
     <string name="settings_version">WinDroid10M %1$s</string>
+    <string name="network_default">Android connection</string>
+    <string name="network_manage">Manage networks</string>
+    <string name="network_wifi">Wi-Fi</string>
+    <string name="network_cell">Mobile data</string>
+    <string name="network_eth">Ethernet</string>
+    <string name="network_other">Other network</string>
+    <string name="network_none">No default network</string>
+    <string name="network_metered">Metered</string>
+    <string name="network_private_dns">Private DNS</string>
+    <string name="network_blocked">Android is blocking network access for WinDroid.</string>
+    <string name="network_sign_in">Sign in to this network to get online.</string>
+    <string name="network_online">Android confirmed internet access.</string>
+    <string name="network_unknown">Android has not confirmed internet access.</string>
+    <string name="network_unavailable">Cannot open Android network settings.</string>
     <string name="settings_title">Settings</string>
     <string name="settings_line">%1$s: %2$s</string>
     <string name="settings_system">System</string>
+    <string name="pin_screen">Pin WinDroid</string>
+    <string name="unpin_screen">Unpin WinDroid</string>
+    <string name="pin_hint">Keep WinDroid on screen to avoid leaving it by accident. Confirm in Android. Android apps still open from Windows. Some of them need WinDroid to be unpinned: your phone may lock then, and Android asks again when you come back. To unpin, come back to Settings → Android apps.</string>
+    <string name="pinned_hint">WinDroid is pinned. You can also use the Android unpin gesture. You may need to unlock your phone.</string>
+    <string name="pinned_no_settings">Unpin WinDroid first: Android opens no settings while it is pinned.</string>
+    <string name="pinning_unavailable">Android could not change screen pinning.</string>
     <string name="settings_graphics">Graphics</string>
     <string name="switch_on">On</string>
     <string name="switch_off">Off</string>
     <string name="more">More</string>
     <string name="back">Back</string>
     <string name="key_start">Start screen</string>
+    <string name="key_search">Search</string>
+    <string name="settings_find">Find a setting</string>
+    <string name="settings_found">Search results</string>
+    <string name="settings_found_none">No results for %1$s</string>
     <string name="settings_section_update">App update</string>
     <string name="settings_section_image">Windows image</string>
     <string name="settings_auto_update">Check for updates automatically</string>
@@ -275,12 +311,17 @@
     <string name="installer_sidecar_cert">Includes certificate: %1$s</string>
     <string name="installer_extra_deps_count">Extra dependencies: %1$d</string>
     <string name="installer_extra_cert_name">Extra cert: %1$s</string>
+    <string name="xap_store_file">This file comes straight from the Windows Store and carries its copy protection. It cannot be installed.</string>
+    <string name="xap_no_manifest">This XAP has no usable WMAppManifest.xml. It is not an app for Windows Phone, or it is damaged.</string>
+    <string name="xap_no_program">The app’s program %1$s is missing in this XAP. The file is incomplete.</string>
+    <string name="xap_not_arm">This XAP was built for the Windows Phone emulator on a PC (x86). A version for phones (ARM) is needed.</string>
     <string name="install_hint_dependency">Tip: This app needs a missing framework dependency (e.g. VCLibs / .NET Native / UI.Xaml). Tap “+ Dependency” to add its ARM/ARM64 .appx.</string>
     <string name="install_hint_cert">Tip: Signature certificate was not trusted. Try selecting “Developer Mode (bypass signature)” or add the publisher’s .cer file.</string>
     <string name="install_hint_sideload">Tip: Windows rejected the package license/signature. Try “Developer Mode” installation.</string>
     <string name="install_hint_compat">Tip: Package may target x86/x64 or an unsupported Windows capability. Windows 10 Mobile requires ARM, ARM64, or Neutral packages.</string>
     <string name="install_hint_open">Tip: Windows could not open the package archive. Try “Developer Mode” to unpack it first.</string>
     <string name="install_hint_version">Tip: A newer or differently signed version is already installed. Uninstall the old version in Windows first, then retry.</string>
+    <string name="install_hint_too_many">Tip: Windows allows 20 apps from outside the Store, WinDroid’s own among them, and there is no place left. Uninstall one that you no longer need in Windows, then try again.</string>
 
     <string name="send_to_windows_title">Send to Windows</string>
     <string name="send_to_windows_summary">Ready to copy %1$d file(s)%2$s into Windows:</string>
@@ -331,4 +372,62 @@
     <string name="shortcut_settings_long">WinDroid10M Settings</string>
     <string name="store_hub_title">App Store+</string>
     <string name="quick_dock_label">Apps &amp; WebApps</string>
+
+    <!-- Display Resolution & Cutout -->
+    <string name="settings_display">Display</string>
+    <string name="display_resolution_default">Next start: %1$d × %2$d (16:9)</string>
+    <string name="display_resolution_native">Next start: %1$d × %2$d (native)</string>
+    <string name="native_resolution">Use native device resolution</string>
+    <string name="native_resolution_about">On (default): Windows has the shape of this phone’s screen. Off: 1440×2560 (16:9), for which Windows 10 Mobile was designed. Try that if the Start screen or another part looks wrong. Applies from the next start.</string>
+    <string name="extend_cutout">Extend into status bar &amp; camera cutout</string>
+    <string name="extend_cutout_about">Only with the native resolution. When off (default), Windows stays below the status bar and camera cutout. When on, it uses the full screen height, and the camera may cover a part of it.</string>
+    <string name="settings_vibration">Vibration</string>
+    <string name="guest_vibration">Allow Windows vibration</string>
+    <string name="guest_vibration_about">When off, no program in Windows can make the phone vibrate. Windows’ own settings cover only ringing and the navigation bar.</string>
+    <string name="display_restart_message">The new resolution applies from the next start of Windows.</string>
+
+    <!-- Host CPU & OS architecture -->
+    <string name="settings_arch">CPU &amp; OS architecture</string>
+    <string name="arch_cpu_label">CPU</string>
+    <string name="arch_cores">%1$d cores</string>
+    <string name="arch_os_label">OS &amp; kernel</string>
+    <string name="arch_abi64_label">64-bit ABIs</string>
+    <string name="arch_abi32_label">32-bit ABIs</string>
+    <string name="arch_none_64_only">None (64-bit only)</string>
+    <string name="arch_none">None</string>
+    <string name="arch_wow32_label">Windows 32-bit engine</string>
+    <string name="arch_wow32_value">AOT cache + dynarmic JIT</string>
+    <string name="arch_wow32_note_64only">This device is 64-bit only (no native ARM32 ABI). 32-bit Windows apps run via AOT pre-translation with dynarmic JIT fallback.</string>
+    <string name="arch_wow32_note_dual">Android reports 32-bit ABI support (%1$s), but Linux ARM64 cannot switch a 64-bit WoW64 process into AArch32 in-process, so 32-bit Windows apps still use AOT pre-translation with dynarmic JIT fallback.</string>
+
+    <!-- Android apps in Windows' list -->
+    <string name="android_apps">Android apps</string>
+    <string name="android_apps_hint">In Windows\' app list, and opened from there</string>
+    <string name="android_apps_in_windows">In Windows</string>
+    <string name="android_apps_on">Show Android apps in Windows</string>
+    <string name="android_apps_on_about">They are in Windows\' app list and can be pinned to Start. A tap opens the app itself, in Android; Android\'s Back or Home leads away from it.</string>
+    <string name="android_apps_working">Windows is taking over the Android apps…</string>
+    <string name="android_apps_later">Windows takes over the Android apps when it runs.</string>
+    <string name="android_apps_fresh">The chosen apps are in Windows\' app list.</string>
+    <string name="android_apps_refused">Windows did not take the Android apps (%1$s).</string>
+    <string name="android_apps_not_allowed">Windows\' developer mode is off, and these apps need it. Turn it on in Windows under Settings, Update &amp; security, For developers, then try again.</string>
+    <string name="android_apps_too_many">Windows allows no more apps of this kind. Uninstall one in Windows that you have installed yourself, then try again.</string>
+    <string name="android_apps_some">%1$d of %2$d apps are in Windows\' app list. Windows allows no more of this kind. For the others, uninstall one in Windows that you have installed yourself, then try again.</string>
+    <string name="android_apps_back">Restored. To hide an Android app, choose the apps in WinDroid\'s settings.</string>
+    <string name="android_apps_look">Icons</string>
+    <string name="android_apps_colours">Each app in its own colour</string>
+    <string name="android_apps_colours_about">Otherwise the signs stand on Windows\' accent colour, like those of its own apps</string>
+    <string name="android_apps_choose">Choose apps</string>
+    <string name="android_apps_new">Add new apps</string>
+    <string name="android_apps_new_about">What you install in Android later appears in Windows too</string>
+    <string name="android_apps_find">Find an app</string>
+    <string name="android_apps_count">%1$d of %2$d are shown</string>
+    <string name="android_apps_all">All</string>
+    <string name="android_apps_none">None</string>
+    <string name="android_apps_open">Open an Android app</string>
+    <string name="android_app_gone">This app cannot be opened. It may no longer be installed in Android.</string>
+    <string name="android_home">Home screen</string>
+    <string name="android_home_on">Windows as the home screen</string>
+    <string name="android_home_about">Android\'s Home button leads to Windows\' Start. Android asks once more. Windows then starts with the phone\'s first unlock and needs memory all the time.</string>
+    <string name="pinned_no_apps">Unpin WinDroid first: Android opens no other app while it is pinned.</string>
 </resources>

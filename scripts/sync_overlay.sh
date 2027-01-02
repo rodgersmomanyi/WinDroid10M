@@ -29,8 +29,14 @@ copy_file() {
 copy_file "work/build/driver/pntd3d.dll"             "$OUT/Windows/System32/pntd3d.dll"
 copy_file "work/build/driver/arm/pntd3d.dll"         "$OUT/Windows/SysArm32/pntd3d.dll"
 copy_file "work/build/kernel-snd/pntspeaker.dll"     "$OUT/Windows/System32/pntspeaker.dll"
+copy_file "work/build/driver/microphone/pntmic.dll"  "$OUT/Windows/System32/pntmic.dll"
+copy_file "work/build/driver/aac/pntaac.dll"         "$OUT/Windows/System32/pntaac.dll"
+copy_file "work/build/driver/aac/arm/pntaac.dll"     "$OUT/Windows/SysArm32/pntaac.dll"
 copy_file "work/build/driver/camera/pntcamera.dll"   "$OUT/Windows/System32/pntcamera.dll"
 copy_file "work/build/driver/camera/arm/pntcamera.dll" "$OUT/Windows/SysArm32/pntcamera.dll"
+copy_file "work/build/driver/video/pntvideo.dll"     "$OUT/Windows/System32/pntvideo.dll"
+copy_file "work/build/driver/video/arm/pntvideo.dll" "$OUT/Windows/SysArm32/pntvideo.dll"
+copy_file "work/build/driver/wifi-join/pntwifi.dll"  "$OUT/Windows/System32/pntwifi.dll"
 
 # Project-built ARM32 forwarder DLLs
 if [[ -d "work/build/driver/forwarders" ]]; then
@@ -50,6 +56,8 @@ fi
 
 # Project-built W10MApps service & 6 built-in apps
 copy_file "work/build/w10m-apps/setup.exe" "$OUT/Programs/W10M/setup.exe"
+# Goes into the folders of Windows Phone 8 apps (Xap.kt reads it from the APK)
+copy_file "work/build/driver/phone8/AgHostSvcs.dll"  "$OUT/Programs/W10M/Phone8/AgHostSvcs.dll"
 for app_dir in work/build/w10m-apps/W10M.*; do
   [[ -d "$app_dir" ]] || continue
   while IFS= read -r -d '' f; do

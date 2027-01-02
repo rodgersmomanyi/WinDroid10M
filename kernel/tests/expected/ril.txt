@@ -1,0 +1,27 @@
+no card: 2
+two cards: 1, application 100 of type 3, number given: 0
+slots: 2, the first 5, the second 5
+registration of 0: status 2, system 10, name 54 65, '00101', network 1-1
+signal of 0: system 10, 3 bars
+registration of 1: status 5, system 8, name c9 0, '310260', network 310-260
+signal of 1: system 8, 5 bars
+the lock of a card: 1, state 0
+told: signal of 0: system 10, 5 bars
+told: registration of 0: status 1, system 0, name 0 0, '', network 0-0
+told: signal of 0: system 0, 0 bars
+told: slots: 2, the first 1, the second 1
+told: registration of 1: status 1, system 0, name 0 0, '', network 0-0
+told: signal of 1: system 0, 0 bars
+other slots: 2 2 2 2 2
+other cards: 2 2 2
+told: slots: 2, the first 5, the second 1
+told: registration of 0: status 2, system 10, name 54 65, '00101', network 1-1
+told: signal of 0: system 10, 3 bars
+the card's numbers: 2 2
+a call: 2, a message: 2
+half a request: 0, error 87
+a dialog about no card: 0
+adapters of a modem: 1, 0
+with no room for the number: 0, error 50
+something else: 0, error 50
+[exit 0]

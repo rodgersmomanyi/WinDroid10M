@@ -271,8 +271,9 @@ bool Memory::LookupAotBlock(u64 location, jit::AotBlockView& out) {
     const u32 first_page = pc >> 12;
     const u32 last_page = (pc + std::max<u32>(out.guest_size, 1) - 1) >> 12;
     for (u32 pg = first_page; pg <= last_page; ++pg)
-        g_code_pages[pg >> 6].fetch_or(1ull << (pg & 63), std::memory_order_relaxed);
-    return true;
+        g_code_pages[pg >> 6].fetch_or(1ull << (pg & 63));
+    // Whoever changed the code before these marks did not see that this translator is about to have it.
+    return !aot_code_changed(pc, out.guest_size);
 }
 
 void Memory::ExceptionRaised(u32 pc, jit::Exception e) {
@@ -569,6 +570,20 @@ void flush_aot() {
         }
     }
     aot_flush();
+}
+
+void trim_jit() {
+    size_t freed = 0;
+    for (int i = 0; i < kCpus; ++i) {
+        Cpu* cpu = g_cpus[i].load();
+        const u64 bit = 1ull << (i % 64);
+        if (!cpu || g_taken[i / 64].fetch_or(bit) & bit) continue;
+        if (aot_enabled())
+            if (auto blocks = cpu->jit->DrainRecordedAotBlocks(); !blocks.empty()) aot_submit_blocks(std::move(blocks));
+        freed += cpu->jit->ReleaseCacheMemory();
+        give_back(cpu);  // the app may go on already, and a thread of it wait for this one
+    }
+    if (freed) PN_INFO("[wow64] trimmed %zu MB of JIT code cache on suspend", freed >> 20);
 }
 
 void log_engine() {

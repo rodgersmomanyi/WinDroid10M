@@ -44,6 +44,21 @@ the task has ended: the one with a task ended with 1 the task ended with 5 the o
 [process] SUSPENDED: ended budget.exe (suspended for * s), 2 kept
 [process] SUSPENDED: ended budget.exe (suspended for * s), 2 kept
 [process] SUSPENDED: ended budget.exe (suspended for * s), 2 kept
+800 MB of 8000:
+512 MB of 4000:
+1536 MB of 24000:
+800 MB of 4000 of the swap:
+10 MB of it, but 3000 MB of 9000:
+799 MB of 8000: 0
+no other at once: the older ended with 1
+it did not help: 0
+it did: the older ended with 1 the one of two ended with 1 the one of two ended with 1
+799 MB of 4000 of the swap, 2999 MB of 9000: 0
+nothing is left but who was in front last: the older ended with 1 the one of two ended with 1 the one of two ended with 1 the newer ended with 1
+[exit 0]
+[process] MEMORY: ended budget.exe (suspended for * s), 799 of 8000 MB were available, 0 of 0 MB of swap
+[process] MEMORY: ended budget.exe (suspended for * s), 799 of 8000 MB were available, 0 of 0 MB of swap
+[process] MEMORY: ended budget.exe (suspended for * s), 2999 of 9000 MB were available, 799 of 4000 MB of swap
 8 run:
 one more: the one in front before ended with 1
 one more: the one in front before ended with 1 the one never in front ended with 1

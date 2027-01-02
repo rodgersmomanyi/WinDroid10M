@@ -69,6 +69,18 @@ Review the whole diff. Look for what goes wrong in use, above all:
 - **Rust and scripts:** panics on damaged input, paths that lead out of the folder, quoting.
 - **Docs:** `README`, `docs/DESIGN` and `docs/research` have a Chinese version; both change together.
 
+Two things to work out before you judge them:
+
+- **A threshold, limit, cap or size changes:** put the old and the new value side by side first, in numbers. If it depends on the phone's
+  memory, do so for 4, 6, 8, 12, 16 and 24 GB, with every `min`, `max` and `clamp` of the formula applied. Only then say who gains and who
+  loses: a formula that looks harshest on small phones may leave them as they were. The numbers go into the finding, or into
+  `approach.evidence` in one line (`4 GB: 512 → 512 MB; 6 GB: …`).
+- **The change brings a binary** (`-  -` in the list of changed files: `.dll`, `.exe`, `.so`): find what builds it, which is `made_by` in
+  `crates/w10m-image/profiles`, mostly a `build.sh`, and compare the compiler, its version, the target and the flags there with what the
+  author says they used. The versions are in `docs/windows-image.md`, "Tools". Another toolchain makes another file, and then nobody can
+  make the pinned SHA-256 again: a `Major` on the line of the checksum. If the author does not say what they used, ask in `questions`. You
+  cannot read the toolchain out of the file or compute its checksum; say so under `testing`.
+
 Before you write a finding, prove it to yourself in the code: which input or sequence leads there, what then happens, and that no caller or
 check already prevents it. What you could not confirm is not a finding. Problems that were there before are not findings, unless the change
 makes them worse. No remarks on taste, naming or formatting, none on missing sign-offs, no praise.
@@ -78,6 +90,9 @@ makes them worse. No remarks on taste, naming or formatting, none on missing sig
 - `Minor`: a real defect that is rare or has little effect.
 - `Nit`: hardly ever worth writing.
 
+Only `Blocker` and `Major` become comments on lines. `Minor` and `Nit` stand in the text of the review: two or three sentences each. Do not
+raise a severity to get a comment.
+
 At most 15 findings, the most serious ones. None is a good result, too. `line` is a changed line, or one within three lines of a change:
 its number in `review-input/head/<path>` with `side` `RIGHT`, or for removed code its number in the old file with `LEFT`. `path` is the path
 in the repository, without `review-input/head/`. `body`: how it happens and what follows. `suggestion`: what to do, with a few lines of code
@@ -85,9 +100,18 @@ if they make it clearer.
 
 ## On a follow-up
 
-`review-input/discussion.md` has your earlier review and the answers to it. Say in `code.summary` which findings are resolved. Take an
-author's answer seriously: check it in the code, and drop the finding if they are right. Repeat what is still open. New findings come from
-what changed since, or are `Blocker` or `Major`: the review has to come to an end.
+`review-input/discussion.md` has your earlier reviews and the answers to them. Say in `code.summary` which findings are resolved. Take an
+author's answer seriously: check it in the code, and drop the finding if they are right. New findings come from what changed since, or are
+`Blocker` or `Major`: the review has to come to an end.
+
+Do not say a thing twice:
+
+- An earlier finding that is still open and that nothing has changed about goes into `code.still_open` only, with its old severity and
+  title, word for word, and the line where it is now. It is shown as one line. Not in `findings`, and not told again in a summary. Check
+  it once more before: you may have been wrong. Then drop it, and say so in `code.summary`.
+- If a change has fixed a part of it, what is left is a new finding with a title of its own.
+- `requirement` and `approach`: one sentence each if nothing has changed there. No suggestion or question that you have made before, except
+  a question that your status rests on.
 
 ## Answer
 
@@ -96,6 +120,7 @@ Give the structured answer only.
 - `language`: `zh` if the title and description are mostly Chinese, otherwise `en`. All texts in that language, plain and short.
 - `summary`: two to four sentences. `evidence`: what you base it on, with `path:line` in the repository. The reader does not have
   `review-input/`: write "the description", "the diff", not the name of a file there. `suggestions`: only what is worth doing.
+- `code.still_open`: empty in a first review.
 - `questions`: at most four, only what the author has to answer.
 - `testing`: what the author tested, as they say it, and what remains untested. You ran nothing; never write as if you had.
 - Say what you read from the code and what you suppose.

@@ -18,8 +18,9 @@ class ChildLimit(private val context: Context) {
         get() = computerOnly && prefs.getBoolean(TOLD, false)
         set(yes) = prefs.edit().putBoolean(TOLD, yes).apply()
 
-    /** As Android reads it: what adb has set, or else what the switch has written; without either there is a limit. */
+    /** As Android reads it: what adb has set, or else what the switch has written; without either there is a limit. Before version 12 there is none. */
     fun lifted(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
         val value = runCatching { Settings.Global.getString(context.contentResolver, FLAG) }.getOrNull()?.ifEmpty { null }
             ?: runCatching { ProcessBuilder("getprop", "persist.sys.fflag.override.$FLAG").start().inputStream.bufferedReader().readText().trim() }.getOrDefault("")
         return value.isNotEmpty() && !value.toBoolean() || told

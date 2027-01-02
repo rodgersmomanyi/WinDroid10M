@@ -1,0 +1,14 @@
+the file: 0
+a decoder for it: 0
+  1920 x 1080
+  from the beginning: 30 pictures, times 0 to 1160, the last of 3110400 bytes and with grey 46; not 40 later: 0, not the next grey: 0; the end: 0, 2
+a jump to 500: 0
+  from there: 20 pictures, times 400 to 1160, the last of 3110400 bytes and with grey 36; not 40 later: 0, not the next grey: 0; the end: 0, 2
+smaller pictures: 0; the second drop mode: 0, the sixth: c00da028
+  one of three: 10 pictures, times 0 to 1080, the last of 777600 bytes and with grey 44; not 40 later: 9, not the next grey: 9; the end: 0, 2
+the file: 0
+a decoder for it: 0
+  1920 x 1080
+  for a player: 15 pictures, times 0 to 1120, the last of 777600 bytes and with grey 45; not 40 later: 14, not the next grey: 14; the end: 0, 2
+smaller pictures: c00da029
+[exit 0]

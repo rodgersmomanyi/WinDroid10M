@@ -95,6 +95,7 @@ public:
     static std::uint64_t ComputeAotAbiHash(const UserConfig& conf);
     std::uint64_t AotAbiHash() const;
     void ClearCacheNow();
+    size_t ReleaseCacheMemory();  // PocketNT: ClearCacheNow, and the memory goes back; the bytes there were
     void SetAotRecording(bool enable);
     std::vector<AotBlock> DrainRecordedAotBlocks();
     std::size_t LoadAotBlocks(const std::vector<AotBlock>& blocks, std::size_t max_bytes = 48u << 20);

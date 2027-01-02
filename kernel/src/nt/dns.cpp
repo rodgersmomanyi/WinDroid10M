@@ -1,5 +1,6 @@
 // A name server for the programs in here. Android keeps its name servers to itself and answers
-// through its resolver, so the questions Windows' resolver sends are answered with getaddrinfo.
+// through its resolver, so that is given the questions Windows' resolver sends. Not with getaddrinfo:
+// in a static program it does not know of Android's resolver and asks a name server at 0.0.0.0.
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -9,6 +10,7 @@
 #include <unistd.h>
 
 #include <cstring>
+#include <vector>
 
 #include "../log.hpp"
 #include "netguard.hpp"
@@ -38,16 +40,49 @@ void put_name(std::string& s, const std::string& name) {
     s.push_back(0);
 }
 
-// Hands the packet to Android's resolver as it is: "resnsend <network> <flags> <base64>" on its
-// socket, answered by a code (or -errno) and the reply's length, both big-endian, and the reply.
+// Android's resolver, on its socket: one command, and the answer piece by piece. Numbers are big-endian.
+class Resolver {
+public:
+    explicit Resolver(const std::string& command) : sock_(::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0)) {
+        timeval limit{15, 0};
+        setsockopt(sock_, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
+        sockaddr_un to{};
+        to.sun_family = AF_UNIX;
+        std::strcpy(to.sun_path, "/dev/socket/dnsproxyd");
+        const ssize_t size = static_cast<ssize_t>(command.size() + 1);  // the zero belongs to it
+        ok_ = sock_ >= 0 && ::connect(sock_, reinterpret_cast<sockaddr*>(&to), sizeof to) == 0 && ::send(sock_, command.c_str(), size, MSG_NOSIGNAL) == size;
+    }
+    ~Resolver() {
+        if (sock_ >= 0) ::close(sock_);
+    }
+    Resolver(const Resolver&) = delete;
+    Resolver& operator=(const Resolver&) = delete;
+
+    bool bytes(void* at, size_t n) {
+        for (size_t got = 0; ok_ && got < n;) {
+            ssize_t k = ::recv(sock_, static_cast<char*>(at) + got, n - got, 0);
+            if (k <= 0 && !(k < 0 && errno == EINTR)) ok_ = false;
+            if (k > 0) got += static_cast<size_t>(k);
+        }
+        return ok_;
+    }
+    bool number(u32& v) { return bytes(&v, 4) && (v = ntohl(v), true); }
+    // A length, and as many bytes
+    bool data(std::string& out) {
+        u32 size = 0;
+        if (!number(size) || size > 65535) return ok_ = false;
+        out.resize(size);
+        return bytes(out.data(), size);
+    }
+
+private:
+    int sock_;
+    bool ok_;
+};
+
+// Hands the packet to the resolver as it is, from Android 10 on: "resnsend <network> <flags> <base64>", answered by a code (or
+// -errno) and the reply. An older one says "500 Command not recognized", which is a length here that no reply has.
 bool ask_android(const std::string& packet, std::string& reply) {
-    int s = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (s < 0) return false;
-    timeval limit{15, 0};
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
-    sockaddr_un to{};
-    to.sun_family = AF_UNIX;
-    std::strcpy(to.sun_path, "/dev/socket/dnsproxyd");
     std::string line = "resnsend 0 0 ";
     static const char kDigits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     for (size_t i = 0; i < packet.size(); i += 3) {
@@ -56,25 +91,56 @@ bool ask_android(const std::string& packet, std::string& reply) {
         for (size_t k = 0; k < 3; ++k) v = v << 8 | (k < n ? static_cast<u8>(packet[i + k]) : 0);
         for (size_t k = 0; k < 4; ++k) line += k <= n ? kDigits[v >> (18 - 6 * k) & 63] : '=';
     }
-    auto read_all = [&](void* at, size_t n) {
-        for (size_t got = 0; got < n;) {
-            ssize_t k = ::recv(s, static_cast<char*>(at) + got, n - got, 0);
-            if (k <= 0 && !(k < 0 && errno == EINTR)) return false;
-            if (k > 0) got += static_cast<size_t>(k);
-        }
-        return true;
-    };
-    u32 code = 0, size = 0;
-    bool ok = ::connect(s, reinterpret_cast<sockaddr*>(&to), sizeof to) == 0 &&
-              ::send(s, line.c_str(), line.size() + 1, MSG_NOSIGNAL) == static_cast<ssize_t>(line.size() + 1) && read_all(&code, 4) &&
-              static_cast<i32>(ntohl(code)) >= 0 && read_all(&size, 4) && (size = ntohl(size)) >= 12 && size <= 65535;
-    if (ok) {
-        reply.resize(size);
-        ok = read_all(reply.data(), size);
-        if (ok) reply.replace(0, 2, packet, 0, 2);
+    Resolver r(line);
+    u32 code = 0;
+    if (!r.number(code) || static_cast<i32>(code) < 0 || !r.data(reply) || reply.size() < 12) return false;
+    reply.replace(0, 2, packet, 0, 2);
+    return true;
+}
+
+// What getaddrinfo and getnameinfo of a program of Android's say to the resolver, and the only thing that Android 8 and 9 understand.
+// The answer begins with a code in letters.
+constexpr int kAnswered = 222;
+
+bool answered(Resolver& r, int& error) {
+    char code[4];
+    if (!r.bytes(code, 4)) return error = EAI_AGAIN, false;
+    if (std::strtol(std::string(code, 3).c_str(), nullptr, 10) == kAnswered) return true;
+    std::string why;
+    error = EAI_FAIL;
+    if (r.data(why) && why.size() == 4) std::memcpy(&error, why.data(), 4);
+    return false;
+}
+
+// "getaddrinfo <name> <service> <flags> <family> <type> <protocol> <network>": for each address a 1 and a struct addrinfo, then a 0
+int addresses(const std::string& name, int family, std::vector<std::string>& out) {
+    // Of the characters that would make another command of it, a host's name has none.
+    for (char c : name)
+        if (static_cast<u8>(c) <= ' ' || std::strchr("\"'\\^", c)) return EAI_NONAME;
+    if (name.empty()) return EAI_NONAME;
+    Resolver r("getaddrinfo " + name + " ^ 0 " + std::to_string(family) + " " + std::to_string(SOCK_STREAM) + " 0 0");
+    int error = 0;
+    if (!answered(r, error)) return error;
+    for (u32 more = 0; r.number(more);) {
+        if (!more) return 0;
+        u32 flags_family_type_protocol[4];
+        std::string address, other_name;
+        for (u32& v : flags_family_type_protocol) r.number(v);
+        if (!r.data(address) || !r.data(other_name)) break;
+        out.push_back(address);
     }
-    ::close(s);
-    return ok;
+    return EAI_AGAIN;
+}
+
+// "gethostbyaddr <address> <length> <family> <network>": a struct hostent, the name first
+std::string name_of(const in_addr& address) {
+    char text[INET_ADDRSTRLEN];
+    inet_ntop(AF_INET, &address, text, sizeof text);
+    Resolver r("gethostbyaddr " + std::string(text) + " 4 " + std::to_string(AF_INET) + " 0");
+    int error = 0;
+    std::string name;
+    if (!answered(r, error) || !r.data(name)) return {};
+    return name.substr(0, name.find('\0'));
 }
 
 void* answer(void* arg) {
@@ -114,34 +180,30 @@ void* answer(void* arg) {
         if (offline(nullptr)) {
             rcode = 2;
         } else if (type == 1 || type == 28) {
-            addrinfo hints{}, *res = nullptr;
-            hints.ai_family = type == 1 ? AF_INET : AF_INET6;
-            hints.ai_socktype = SOCK_STREAM;
-            int rc = getaddrinfo(name.c_str(), nullptr, &hints, &res);
+            const int family = type == 1 ? AF_INET : AF_INET6;
+            std::vector<std::string> found;
+            int rc = addresses(name, family, found);
             if (rc == 0) {
-                for (addrinfo* a = res; a && count < 16; a = a->ai_next) {
-                    if (type == 1) record(1, std::string(reinterpret_cast<char*>(&reinterpret_cast<sockaddr_in*>(a->ai_addr)->sin_addr), 4));
-                    else record(28, std::string(reinterpret_cast<char*>(&reinterpret_cast<sockaddr_in6*>(a->ai_addr)->sin6_addr), 16));
+                for (const std::string& a : found) {
+                    if (count == 16) break;
+                    if (type == 1 && a.size() >= sizeof(sockaddr_in)) record(1, a.substr(offsetof(sockaddr_in, sin_addr), 4));
+                    if (type == 28 && a.size() >= sizeof(sockaddr_in6)) record(28, a.substr(offsetof(sockaddr_in6, sin6_addr), 16));
                 }
-                freeaddrinfo(res);
             } else if (rc == EAI_NONAME || rc == EAI_NODATA) {
                 // The name may still have an address of the other kind; then there is just no answer.
-                hints.ai_family = AF_UNSPEC;
-                if (getaddrinfo(name.c_str(), nullptr, &hints, &res) == 0) freeaddrinfo(res);
-                else rcode = 3;
+                found.clear();
+                if (addresses(name, type == 1 ? AF_INET6 : AF_INET, found) != 0) rcode = 3;
             } else {
                 rcode = 2;
             }
         } else if (type == 12) {
             unsigned b[4];
-            char host[NI_MAXHOST];
-            sockaddr_in sa{};
-            sa.sin_family = AF_INET;
+            in_addr address{};
             if (std::sscanf(name.c_str(), "%u.%u.%u.%u.in-addr", &b[3], &b[2], &b[1], &b[0]) == 4) {
-                sa.sin_addr.s_addr = htonl(b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3]);
+                address.s_addr = htonl(b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3]);
                 std::string d;
-                if (ntohl(sa.sin_addr.s_addr) == kNameServer) put_name(d, "android");
-                else if (getnameinfo(reinterpret_cast<sockaddr*>(&sa), sizeof sa, host, sizeof host, nullptr, 0, NI_NAMEREQD) == 0) put_name(d, host);
+                if (ntohl(address.s_addr) == kNameServer) put_name(d, "android");
+                else if (std::string host = name_of(address); !host.empty()) put_name(d, host);
                 if (d.empty()) rcode = 3;
                 else record(12, d);
             } else {

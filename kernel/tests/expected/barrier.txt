@@ -1,0 +1,2 @@
+300000 times in the lock, both at once: never, * ms
+[exit 0]

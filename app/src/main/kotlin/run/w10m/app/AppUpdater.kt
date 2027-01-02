@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -68,7 +69,7 @@ class AppUpdater private constructor(private val app: Context) {
     var settingsInFront = false
 
     val installedVersionName: String get() = packageInfo(0).versionName.orEmpty()
-    val installedVersionCode: Long get() = packageInfo(0).longVersionCode
+    val installedVersionCode: Long get() = number(packageInfo(0))
 
     var autoUpdateEnabled: Boolean
         get() = prefs.getBoolean(KEY_AUTO_UPDATE, true)
@@ -180,6 +181,7 @@ class AppUpdater private constructor(private val app: Context) {
     private fun openInstaller(activity: Activity, ready: State.Ready) {
         try {
             if (!app.packageManager.canRequestPackageInstalls()) {
+                if (activity.settingsBarred()) return
                 awaitingInstallPermission = true
                 toast(app.getString(R.string.update_toast_allow_installs))
                 activity.startActivity(
@@ -393,15 +395,22 @@ class AppUpdater private constructor(private val app: Context) {
         else -> verifyArchive(ready.apk, ready.update)
     }
 
+    @Suppress("DEPRECATION")
+    private fun number(info: PackageInfo): Long = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+
     /** Verifies package name, version, and APK v3 signing certificate / rotation lineage. */
     @Suppress("DEPRECATION")
     private fun verifyArchive(file: File, update: UpdateManifest): String? {
-        val flags = PackageManager.GET_SIGNING_CERTIFICATES
+        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
         val archive = app.packageManager.getPackageArchiveInfo(file.path, flags)
             ?: return "not a readable APK"
         if (archive.packageName != app.packageName) return "APK package is ${archive.packageName}"
-        if (archive.longVersionCode != update.versionCode || archive.versionName != update.versionName) {
-            return "APK version ${archive.versionName} (${archive.longVersionCode}) != ${update.versionName} (${update.versionCode})"
+        if (number(archive) != update.versionCode || archive.versionName != update.versionName) {
+            return "APK version ${archive.versionName} (${number(archive)}) != ${update.versionName} (${update.versionCode})"
+        }
+        if (Build.VERSION.SDK_INT < 28) { // it knows nothing of a key that follows another
+            val ours = packageInfo(flags).signatures?.toSet().orEmpty()
+            return if (ours.isNotEmpty() && ours == archive.signatures?.toSet()) null else "signed with another key"
         }
         val ourSigners = packageInfo(flags).signingInfo?.apkContentsSigners?.toSet().orEmpty()
         val itsInfo = archive.signingInfo

@@ -1,0 +1,4 @@
+<resources>
+    <!-- "always": styles.xml. -->
+    <integer name="beside_camera">3</integer>
+</resources>

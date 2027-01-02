@@ -1,4 +1,5 @@
 modes: 0, 1, format 21, flags 1 0, after it ffffffff
+not implemented: c0000002, a GUI thread: 0
 another key: 102
 the key it was made with: 0, with 0 1234
 once more: c000000d, by another handle: 102, given back by that one: c000000d
@@ -16,6 +17,7 @@ for an NT handle: texture 0, fence 0, the mutex has no global handle, all three 
 opened: 0, a mutex 1, a fence 1, its turn 0 with 33 3333 after the maker's end
 [exit 0]
 modes: 0, 1, format 21, flags 1 0, after it ffffffff
+not implemented: c0000002, a GUI thread: 0
 another key: 102
 the key it was made with: 0, with 0 1234
 once more: c000000d, by another handle: 102, given back by that one: c000000d

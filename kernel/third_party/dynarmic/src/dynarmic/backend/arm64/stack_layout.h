@@ -23,7 +23,7 @@ struct alignas(16) RSBEntry {
     u64 code_ptr;
 };
 
-constexpr size_t RSBCount = 8;
+constexpr size_t RSBCount = 32;  // PocketNT: was 8. Calls go deeper, and each return beyond it asks the dispatcher
 constexpr u64 RSBIndexMask = (RSBCount - 1) * sizeof(RSBEntry);
 
 struct alignas(16) StackLayout {

@@ -31,14 +31,19 @@ fi
 export ROOT="$W/$tree"
 
 echo "[image] this project's programs for Windows"
-mkdir -p work/build/driver/arm work/build/driver/camera/arm work/build/driver/forwarders work/build/kernel-snd
+mkdir -p work/build/driver/arm work/build/driver/camera/arm work/build/driver/video/arm work/build/driver/forwarders work/build/driver/microphone work/build/driver/aac/arm work/build/kernel-snd
 kernel/driver/umd/build.sh work/build/driver/pntd3d.dll & a=$!
 kernel/driver/speaker/build.sh work/build/kernel-snd/pntspeaker.dll & b=$!
 kernel/driver/camera/build.sh work/build/driver/camera/pntcamera.dll & c=$!
 kernel/driver/forwarders/build.sh work/build/driver/forwarders & d=$!
 kernel/driver/camera/build.sh work/build/driver/camera/arm/pntcamera.dll arm & e=$!
 kernel/driver/umd/build.sh work/build/driver/arm/pntd3d.dll arm & f=$!
-wait $a; wait $b; wait $c; wait $d; wait $e; wait $f
+kernel/driver/microphone/build.sh work/build/driver/microphone/pntmic.dll & g=$!
+kernel/driver/video/build.sh work/build/driver/video/pntvideo.dll & h=$!
+kernel/driver/video/build.sh work/build/driver/video/arm/pntvideo.dll arm & i=$!
+kernel/driver/aac/build.sh work/build/driver/aac/pntaac.dll & j=$!
+kernel/driver/aac/build.sh work/build/driver/aac/arm/pntaac.dll arm & k=$!
+wait $a; wait $b; wait $c; wait $d; wait $e; wait $f; wait $g; wait $h; wait $i; wait $j; wait $k
 python3 apps/build.py
 python3 apps/image.py --browser
 

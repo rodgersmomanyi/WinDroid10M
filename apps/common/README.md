@@ -96,6 +96,8 @@ language > Language"; if you write the registry directly, the apps do not change
 the drive, and restores lost system apps (docs/research/11-apps.md section 3).
 Run as the phone's user: `setup.exe update` registers those that are new or have another version; `setup.exe W10M.X` registers
 only this one; `setup.exe windows` checks Windows' own ten apps.
+`setup.exe install-queue` (as SYSTEM) does what WinDroid has put into `C:\Data\Programs\W10MSideload\Queue`; a job with `mode=android` registers the
+packages by which Windows lists Android's apps (docs/research/12-android-apps.md section 2).
 The lines it writes into the kernel's log begin with `[debug] [apps]`. `ChecksApps` (in `w10m-service.toml`) can only be used
 together with setup.exe 1.3.0 and later; otherwise the kernel never writes `POCKETNT.APPS`.
 

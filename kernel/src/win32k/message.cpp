@@ -947,7 +947,7 @@ NTSYS(NtUserMsgWaitForMultipleObjectsEx) {
     if (n > 63) return 0xFFFFFFFF;
     const u64* hs = c.arg(1) ? gp<u64>(c.arg(1)) : nullptr;
     u64 end = ms == 0xFFFFFFFF ? ~0ull : now_ms() + ms;
-    ObjectWakeup listen(&q.ev.seq);
+    ObjectWakeup listen(&q.ev.seq, &q.ev.waiters);
     for (;;) {
         u32 seen = q.ev.seq.load();
         receive_sent(c, q);
